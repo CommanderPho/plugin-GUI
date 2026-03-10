@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -18,133 +18,201 @@
 
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 */
 
 #include "DataThread.h"
-#include "../SourceNode/SourceNode.h"
 #include "../../Utils/Utils.h"
+#include "../SourceNode/SourceNode.h"
 
+#include "../Editors/GenericEditor.h"
 
-DataThread::DataThread (SourceNode* s)
-    : Thread     ("Data Thread")
+DataThread::DataThread (SourceNode* s_)
+    : Thread ("Data Thread"),
+      sn (s_)
 {
-    sn = s;
-    setPriority (10);
-
-	int nSub = getNumSubProcessors();
-	for (int i = 0; i < nSub; i++)
-	{
-		ttlEventWords.add(0);
-		timestamps.add(0);
-	}
 }
-
 
 DataThread::~DataThread()
 {
-    //deleteAndZero(dataBuffer);
 }
 
+void DataThread::addBooleanParameter (Parameter::ParameterScope scope,
+                                      const String& name,
+                                      const String& displayName,
+                                      const String& description,
+                                      bool defaultValue,
+                                      bool deactivateDuringAcquisition)
+{
+    sn->addBooleanParameter (scope, name, displayName, description, defaultValue, deactivateDuringAcquisition);
+}
+
+void DataThread::addIntParameter (Parameter::ParameterScope scope,
+                                  const String& name,
+                                  const String& displayName,
+                                  const String& description,
+                                  int defaultValue,
+                                  int minValue,
+                                  int maxValue,
+                                  bool deactivateDuringAcquisition)
+{
+    sn->addIntParameter (scope, name, displayName, description, defaultValue, minValue, maxValue, deactivateDuringAcquisition);
+}
+
+void DataThread::addStringParameter (Parameter::ParameterScope scope,
+                                     const String& name,
+                                     const String& displayName,
+                                     const String& description,
+                                     String defaultValue,
+                                     bool deactivateDuringAcquisition)
+{
+    sn->addStringParameter (scope, name, displayName, description, defaultValue, deactivateDuringAcquisition);
+}
+
+void DataThread::addFloatParameter (Parameter::ParameterScope scope,
+                                    const String& name,
+                                    const String& displayName,
+                                    const String& description,
+                                    const String& unit,
+                                    float defaultValue,
+                                    float minValue,
+                                    float maxValue,
+                                    float stepSize,
+                                    bool deactivateDuringAcquisition)
+{
+    sn->addFloatParameter (scope, name, displayName, description, unit, defaultValue, minValue, maxValue, stepSize, deactivateDuringAcquisition);
+}
+
+void DataThread::addSelectedChannelsParameter (Parameter::ParameterScope scope,
+                                               const String& name,
+                                               const String& displayName,
+                                               const String& description,
+                                               int maxSelectedChannels,
+                                               bool deactivateDuringAcquisition)
+{
+    sn->addSelectedChannelsParameter (scope, name, displayName, description, maxSelectedChannels, deactivateDuringAcquisition);
+}
+
+void DataThread::addMaskChannelsParameter (Parameter::ParameterScope scope,
+                                           const String& name,
+                                           const String& displayName,
+                                           const String& description,
+                                           bool deactivateDuringAcquisition)
+{
+    sn->addMaskChannelsParameter (scope, name, displayName, description, deactivateDuringAcquisition);
+}
+
+void DataThread::addCategoricalParameter (Parameter::ParameterScope scope,
+                                          const String& name,
+                                          const String& displayName,
+                                          const String& description,
+                                          Array<String> categories,
+                                          int defaultIndex,
+                                          bool deactivateDuringAcquisition)
+{
+    sn->addCategoricalParameter (scope, name, displayName, description, categories, defaultIndex, deactivateDuringAcquisition);
+}
+
+void DataThread::addPathParameter (Parameter::ParameterScope scope,
+                                   const String& name,
+                                   const String& displayName,
+                                   const String& description,
+                                   const String& defaultValue,
+                                   const StringArray& validFileExtensions,
+                                   bool isDirectory,
+                                   bool isRequired,
+                                   bool deactivateDuringAcquisition)
+{
+    sn->addPathParameter (scope, name, displayName, description, defaultValue, validFileExtensions, isDirectory, isRequired, deactivateDuringAcquisition);
+}
+
+void DataThread::addSelectedStreamParameter (Parameter::ParameterScope scope,
+                                             const String& name,
+                                             const String& displayName,
+                                             const String& description,
+                                             Array<String> streamNames,
+                                             const int defaultIndex,
+                                             bool syncWithStreamSelector,
+                                             bool deactivateDuringAcquisition)
+{
+    sn->addSelectedStreamParameter (scope, name, displayName, description, streamNames, defaultIndex, syncWithStreamSelector, deactivateDuringAcquisition);
+}
+
+void DataThread::addTimeParameter (Parameter::ParameterScope scope,
+                                   const String& name,
+                                   const String& displayName,
+                                   const String& description,
+                                   const String& defaultValue,
+                                   bool deactivateDuringAcquisition)
+{
+    sn->addTimeParameter (scope, name, displayName, description, defaultValue, deactivateDuringAcquisition);
+}
+
+void DataThread::addNotificationParameter (Parameter::ParameterScope scope,
+                                           const String& name,
+                                           const String& displayName,
+                                           const String& description,
+                                           bool deactivateDuringAcquisition)
+{
+    sn->addNotificationParameter (scope, name, displayName, description, deactivateDuringAcquisition);
+}
+
+void DataThread::addTtlLineParameter (Parameter::ParameterScope scope,
+                                      const String& name,
+                                      const String& displayName,
+                                      const String& description,
+                                      int maxAvailableLines,
+                                      bool syncMode,
+                                      bool canSelectNone,
+                                      bool deactivateDuringAcquisition)
+{
+    sn->addTtlLineParameter (scope, name, displayName, description, maxAvailableLines, syncMode, canSelectNone, deactivateDuringAcquisition);
+}
+
+Parameter* DataThread::getParameter (String name) const
+{
+    return sn->getParameter (name);
+}
+
+bool DataThread::hasParameter (String name) const
+{
+    return sn->hasParameter (name);
+}
+
+Array<Parameter*> DataThread::getParameters()
+{
+    return sn->getParameters();
+}
 
 void DataThread::run()
 {
+    setPriority (Thread::Priority::highest);
+
     while (! threadShouldExit())
     {
         if (! updateBuffer())
         {
             const MessageManagerLock mmLock (Thread::getCurrentThread());
 
-            LOGD("Aquisition error...stopping thread.");
+            LOGE ("Acquisition error...stopping thread.");
             signalThreadShouldExit();
-            LOGD("Notifying source node to stop acqusition.");
-            sn->acquisitionStopped();
+            LOGE ("Notifying source node to stop acquisition.");
+            sn->connectionLost();
         }
     }
 }
 
-
-DataBuffer* DataThread::getBufferAddress(int subProcessor) const
+DataBuffer* DataThread::getBufferAddress (int streamIdx) const
 {
-
-	return sourceBuffers[subProcessor];
+    return sourceBuffers[streamIdx];
 }
 
-
-void DataThread::getChannelInfo (Array<ChannelCustomInfo>& infoArray) const
-{
-    infoArray.clear();
-    infoArray.addArray (channelInfo);
-}
-
-
-void DataThread::updateChannels()
-{
-	ttlEventWords.clear();
-	timestamps.clear();
-	int nSub = getNumSubProcessors();
-
-	for (int i = 0; i < nSub; i++)
-	{
-		ttlEventWords.add(0);
-		timestamps.add(0);
-	}
-
-    if (foundInputSource() && usesCustomNames())
-    {
-        channelInfo.resize (sn->getTotalDataChannels());
-        setDefaultChannelNames();
-
-        for (int i = 0; i < channelInfo.size(); ++i)
-        {
-			sn->setChannelInfo(i, channelInfo[i].name, channelInfo[i].gain);
-        }
-    }
-}
-
-
-void DataThread::setOutputHigh() {}
-void DataThread::setOutputLow() {}
-
-unsigned int DataThread::getNumSubProcessors() const { return 1; }
-
-int DataThread::getNumTTLOutputs(int subproc) const { return 0; }
-
-void DataThread::getEventChannelNames (StringArray& names) const { }
-
-bool DataThread::isReady() { return true; }
-
-
-int DataThread::modifyChannelName (int channel, String newName)
-{
-    return -1;
-}
-
-int DataThread::modifyChannelGain (int channel, float gain)
-{
-    return -1;
-}
-
-bool DataThread::usesCustomNames() const
-{
-    return false;
-}
-
-void DataThread::setDefaultChannelNames()
-{
-}
-
-GenericEditor* DataThread::createEditor (SourceNode*)
+std::unique_ptr<GenericEditor> DataThread::createEditor (SourceNode*)
 {
     return nullptr;
 }
 
-void DataThread::createExtraEvents(Array<EventChannel*>&)
-{}
-
-void DataThread::resizeBuffers()
-{}
-
-String DataThread::getChannelUnits(int chanIndex) const
+void DataThread::broadcastMessage (String msg)
 {
-	return String::empty;
+    sn->broadcastDataThreadMessage (msg);
 }

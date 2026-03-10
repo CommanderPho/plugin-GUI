@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -22,125 +22,205 @@
 */
 
 #include "MessageCenter.h"
-#include "MessageCenterEditor.h"
-#include "../ProcessorGraph/ProcessorGraph.h"
 #include "../../AccessClass.h"
 #include "../../Utils/Utils.h"
+#include "../ProcessorGraph/ProcessorGraph.h"
+#include "MessageCenterEditor.h"
+
+#include "../Events/Event.h"
 
 #define MAX_MSG_LENGTH 512
 //---------------------------------------------------------------------
 
-MessageCenter::MessageCenter() :
-GenericProcessor("Message Center"), newEventAvailable(false), isRecording(false)
+MessageCenter::MessageCenter() : GenericProcessor ("Message Center"),
+                                 newEventAvailable (false)
 {
-
-    setPlayConfigDetails(0, // number of inputs
-                         0, // number of outputs
-                         44100.0, // sampleRate
-                         128);    // blockSize
+    setPlayConfigDetails (0, // number of inputs
+                          0, // number of outputs
+                          44100.0, // sampleRate
+                          128); // blockSize
 
     eventChannel = nullptr;
-
-    needsToSendTimestampMessage = true;
-
 }
 
-MessageCenter::~MessageCenter()
+void MessageCenter::addSpecialProcessorChannels()
 {
-
-}
-
-void MessageCenter::addSpecialProcessorChannels() 
-{
-
-    if (eventChannel == nullptr)
+    if (dataStreams.size() == 0)
     {
-        
-        clearSettings();
+        DataStream::Settings settings {
+            "MessageCenter stream",
+            "Description",
+            "messagecenter.stream",
 
-        eventChannel = new EventChannel(EventChannel::TEXT, 
-                                            1, 
-                                            MAX_MSG_LENGTH, 
-                                            CoreServices::getGlobalSampleRate(), 
-                                            this, 0);
+            1000.0f
+        };
 
-        eventChannel->setName("GUI Messages");
-        eventChannel->setDescription("Messages from the GUI Message Center");
-        eventChannelArray.add(new EventChannel(*eventChannel));
+        dataStreams.add (new DataStream (settings));
+        dataStreams.getLast()->addProcessor (this);
 
-        updateChannelIndexes();
+        EventChannel::Settings eventSettings {
+            EventChannel::Type::TEXT,
+            "Messages",
+            "Broadcasts messages from the MessageCenter",
+            "messagecenter.events",
+
+            dataStreams.getLast()
+        };
+
+        eventChannels.add (new EventChannel (eventSettings));
+        eventChannels.getLast()->addProcessor (this);
+
+        updateChannelIndexMaps();
     }
 }
 
 AudioProcessorEditor* MessageCenter::createEditor()
 {
-
-    messageCenterEditor = new MessageCenterEditor(this);
+    messageCenterEditor = new MessageCenterEditor (this);
 
     return messageCenterEditor;
+}
 
+bool MessageCenter::startAcquisition()
+{
+    if (messageCenterEditor != nullptr)
+        messageCenterEditor->startAcquisition();
+
+    return true;
+}
+
+bool MessageCenter::stopAcquisition()
+{
+    if (messageCenterEditor != nullptr)
+        messageCenterEditor->stopAcquisition();
+
+    return true;
 }
 
 const EventChannel* MessageCenter::getMessageChannel()
 {
-    return getEventChannel(0);
+    if (eventChannels.size() > 0)
+        return eventChannels[0];
+    else
+        return nullptr;
 }
 
-void MessageCenter::setParameter(int parameterIndex, float newValue)
+DataStream* MessageCenter::getMessageStream()
 {
-    if (isRecording)
+    if (dataStreams.size() > 0)
+        return dataStreams[0];
+
+    return nullptr;
+}
+
+void MessageCenter::setParameter (int parameterIndex, float newValue)
+{
+    if (parameterIndex == 1)
     {
         newEventAvailable = true;
-        messageCenterEditor->messageReceived(true);
     }
+}
+
+void MessageCenter::actionListenerCallback (const String& message)
+{
+    if (messageCenterEditor != nullptr)
+        messageCenterEditor->addIncomingMessage (message);
     else
+        LOGC (message);
+}
+
+void MessageCenter::broadcastMessage (const String& msg)
+{
+    broadcastMessage (msg, CoreServices::getSystemTime());
+}
+
+void MessageCenter::broadcastMessage (const String& msg, const int64 systemTimeMilliseconds)
+{
+    Message newMessage { msg, systemTimeMilliseconds };
+    messageQueue.push (newMessage);
+
+    setParameter (1, 1);
+}
+
+void MessageCenter::addOutgoingMessage (const String& msg, const int64 systemTimeMilliseconds)
+{
+    broadcastMessage (msg, systemTimeMilliseconds);
+    addSavedMessage (msg);
+
+    if (messageCenterEditor != nullptr)
+        messageCenterEditor->addOutgoingMessage (msg, systemTimeMilliseconds);
+}
+
+void MessageCenter::addSavedMessage (const String& msg)
+{
+    bool foundMatch = false;
+
+    for (auto message : savedMessages)
     {
-        messageCenterEditor->messageReceived(false);
+        if (message == msg)
+        {
+            foundMatch = true;
+            break;
+        }
     }
 
-}
-
-bool MessageCenter::enable()
-{
-    messageCenterEditor->startAcquisition();
-    return true;
-}
-
-bool MessageCenter::disable()
-{
-    messageCenterEditor->stopAcquisition();
-    return true;
-}
-
-
-void MessageCenter::process(AudioSampleBuffer& buffer)
-{
-    if (needsToSendTimestampMessage)
+    if (! foundMatch)
     {
-		MidiBuffer& eventBuffer = *AccessClass::ExternalProcessorAccessor::getMidiBuffer(this);
-		HeapBlock<char> data;
-		size_t dataSize = SystemEvent::fillTimestampSyncTextData(data, this, 0, CoreServices::getGlobalTimestamp(), true);
-
-		eventBuffer.addEvent(data, dataSize, 0);
-
-        needsToSendTimestampMessage = false;
+        savedMessages.add (msg);
     }
+}
 
+void MessageCenter::clearSavedMessages()
+{
+    savedMessages.clear();
+}
+
+Array<String>& MessageCenter::getSavedMessages()
+{
+    return savedMessages;
+}
+
+void MessageCenter::saveStateToXml (XmlElement* parent)
+{
+    for (auto message : savedMessages)
+    {
+        XmlElement* messageXml = new XmlElement ("MSG");
+        messageXml->setAttribute ("String", message);
+        parent->addChildElement (messageXml);
+    }
+}
+
+void MessageCenter::loadStateFromXml (XmlElement* parent)
+{
+    for (auto* child : parent->getChildIterator())
+    {
+        savedMessages.add (child->getStringAttribute ("String"));
+    }
+}
+
+void MessageCenter::process (AudioBuffer<float>& buffer)
+{
     if (newEventAvailable)
     {
-        //int numBytes = 0;
+        while (! messageQueue.empty())
+        {
+            Message message = messageQueue.front();
 
-        String eventString = messageCenterEditor->getOutgoingMessage();
+            String eventString = message.message;
 
-		eventString = eventString.dropLastCharacters(eventString.length() - MAX_MSG_LENGTH);
+            eventString.dropLastCharacters (eventString.length() - MAX_MSG_LENGTH);
 
-		TextEventPtr event = TextEvent::createTextEvent(getEventChannel(0), CoreServices::getGlobalTimestamp(), eventString);
-		addEvent(getEventChannel(0), event, 0);
+            TextEventPtr event = TextEvent::createTextEvent (eventChannels[0],
+                                                             message.systemTimeMilliseconds,
+                                                             eventString);
 
-        LOGD("Message Center added event.");
+            addEvent (event, 0);
 
-        newEventAvailable = false;
+            messageQueue.pop();
+
+            LOGD ("Message Center sending message: ", eventString);
+
+            newEventAvailable = false;
+        }
     }
-
-
 }

@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -18,115 +18,132 @@
 
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 */
 
 #ifndef __VISUALIZEREDITOR_H_17E6D78C__
 #define __VISUALIZEREDITOR_H_17E6D78C__
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
-#include "GenericEditor.h"
 #include "../Visualization/DataWindow.h"
 #include "../Visualization/Visualizer.h"
-
+#include "GenericEditor.h"
 
 class DataWindow;
 class Visualizer;
 
-
 /**
     Button for selecting the location of a visualizer.
+    (either in a tab or a separate window)
 
     @see VisualizerEditor
 */
 class PLUGIN_API SelectorButton : public Button
 {
 public:
+    /** Constructor */
     SelectorButton (const String& buttonName);
-    ~SelectorButton();
+
+    /** Destructor */
+    ~SelectorButton() {}
 
 private:
+    /** Renders the button*/
     void paintButton (Graphics& g, bool isMouseOver, bool isButtonDown) override;
 
+    /** Returns true if it's a window button*/
     bool isOpenWindowButton() const;
+
+    /** Returns true if it's a tab button*/
     bool isOpenTabButton() const;
 };
 
-
 /**
-    @brief
-    Base class for creating editors with visualizers.
+    Base class for creating editors with visualizers (large graphical displays
+    that appear in a tab or a separate window).
 
-    @details
     Automatically adds buttons (and their handlers) which open the canvas in a window or
-    a tab. Just like any other editor, do not override VisualizerEditor::buttonClicked.
+    a tab.
+
     @see GenericEditor, Visualizer
 
-    If you must add buttons to your editor, handle them by overiding VisualizerEditor::buttonEvent
-    @see RHD2000Editor, PCIeRhythm::RHD2000Editor
 */
-
-
-class PLUGIN_API VisualizerEditor : public GenericEditor
-                                  , public DataWindow::Listener
+class PLUGIN_API VisualizerEditor : public GenericEditor, public DataWindow::Listener
 {
 public:
-    /**
-        @brief      Prefer this constructor to properly "size" the editor widget.
-        @details    Unlike other editors, setting GenericEditor::desiredWidth
-        @code{cpp}
-          desiredWidth = <width-that-you-need>;
-        @endcode
-        will not work.
-
-        @param      processor                   The processor
-        @param[in]  desired_width               The desired width
-        @param[in]  useDefaultParameterEditors  ``true`` if you want a _default_ editor.
-
-        @see GenericEditor
+    /** Constructor 
+    *   Sets the text that will appear in the Visualizer's tab or window
+    *   Optionally defines the desired width of the editor
     */
-    VisualizerEditor (GenericProcessor* processor, int desired_width, bool useDefaultParameterEditors = true);
+    VisualizerEditor (GenericProcessor* processor, String tabText, int desiredWidth = 180);
 
-    VisualizerEditor (GenericProcessor* processor, bool useDefaultParameterEditors = true);
+    /** Destructor -- closes the tab if it's still open */
     ~VisualizerEditor();
 
-    void resized() override;
+    // ------------------------------------------------------------
+    //                  PURE VIRTUAL METHOD
+    //     (must be implemented by all VisualizerEditors)
+    // ------------------------------------------------------------
 
-    /**
-        @brief      This method handles the button evnets which open visualizer in a tab or window.
-        @warning    Do not override this function unless you call ``VisualizerEditor::buttonClicked``
-                    somewhere!
-    */
-    void buttonClicked (Button* button) override;
-
-    /**
-        @brief      All additional buttons that you create _for the editor_ should be handled here.
-    */
-    virtual void buttonEvent (Button* button) override;
-
-    /**
-        @brief      Creates a new canvas. This is like a factory method and must be defined in your sub-class.
-    */
+    /** Creates a new Visualizer canvas. This is like a factory method and must be defined in your sub-class. */
     virtual Visualizer* createNewCanvas() = 0;
 
+    // ------------------------------------------------------------
+    //                   VIRTUAL METHODS
+    //       (can optionally be overridden by sub-classes)
+    // ------------------------------------------------------------
+
+    /** Use this method to save custom editor parameters */
+    virtual void saveVisualizerEditorParameters (XmlElement* xml) {}
+
+    /** Use this method to load custom editor parameters */
+    virtual void loadVisualizerEditorParameters (XmlElement* xml) {}
+
+    /** Called when the Visualizer window is closed */
+    virtual void windowClosed(const String& name) override {}
+
+    /** Called after tab has been closed. */
+    void tabWasClosed();
+
+    /** Adds a new tab to the DataViewport. */
+    void addTab();
+
+    /** Calls Visualizer's beginAnimation() method */
     virtual void enable();
+
+    /** Calls Visualizer's endAnimation() method */
     virtual void disable();
 
+    /** Returns true if it is a VisualizerEditor */
+    bool isVisualizerEditor() override final { return true; }
+
+    // ------------------------------------------------------------
+    //                     OTHER METHODS
+    // ------------------------------------------------------------
+
+    /** Returns a pointer to the visualizer (used by the DataViewport) */
+    Component* getVisualizerComponent();
+
+    /** Sets the location of the window + tab buttons*/
+    void resized() override;
+
+    /** Brings the Visualizer to the foreground  */
     void editorWasClicked() override;
+
+    /** Calls the Visualizer's update() method */
     void updateVisualizer() override;
 
-    virtual void windowClosed();
+    /** Saves Visualizer open/closed state to XML */
+    void saveCustomParametersToXml (XmlElement* xml) override;
 
-    void saveCustomParameters (XmlElement* xml) override;
-    void loadCustomParameters (XmlElement* xml) override;
+    /** Loads Visualizer open/closed state from XML */
+    void loadCustomParametersFromXml (XmlElement* xml) override;
 
-    virtual void saveVisualizerParameters (XmlElement* xml);
-    virtual void loadVisualizerParameters (XmlElement* xml);
+    std::unique_ptr<DataWindow> dataWindow;
+    std::unique_ptr<Visualizer> canvas;
 
-    ScopedPointer<DataWindow> dataWindow;
-    ScopedPointer<Visualizer> canvas;
-
+    /** The text shown in this visualizer's tab*/
     String tabText;
-
 
 protected:
     /**
@@ -165,57 +182,48 @@ protected:
     */
     Component* getActiveTabContentComponent() const;
 
-    /**
-        @brief      Selects the specified _tab_ in the DataViewport.
+    /** Removes the tab from the DataViewport. */
+    void removeTab();
 
-        @param[in]  tindex  The index which was returned by VisualizerEditor::addTab
-    */
-    void setActiveTabId (int tindex);
+    /** Checks and creates a canvas if one doesn't exist. Also, updates the canvas */
+    void checkForCanvas();
 
-    /**
-        @brief      Remove the specified tab from DataViewport.
+    /** True if tab is currently active*/
+    bool isOpenInTab = false;
 
-        @param[in]  tindex  The index which was returned by VisualizerEditor::addTab
-    */
-    void removeTab (int tindex);
-
-    /**
-        @brief      Adds a new tab to the DataViewport.
-
-        @param[in]  textOfTab           The tab text
-        @param      contentComponent    The content Visualizer (Canvas) Component for this tab.
-
-        @return     The identifier token for this tab. You must provide this
-                    identifier to access/remove this tab.
-    */
-    int addTab (String textOfTab, Visualizer* contentComponent);
-
-    bool isPlaying; /**< Acquisition status flag */
-
-    // So that we can override buttonClick. That's not possible if these are private.
-    SelectorButton* windowSelector;
-    SelectorButton* tabSelector;
-    int tabIndex;
-
+    /** So that we can override buttonClick. That's not possible if these are private. */
+    std::unique_ptr<SelectorButton> windowSelector;
+    std::unique_ptr<SelectorButton> tabSelector;
 
 private:
+    /** Custom class for responding to button clicks */
+    class ButtonResponder : public Button::Listener
+    {
+    public:
+        ButtonResponder (VisualizerEditor* editor_) : editor (editor_) {}
+        void buttonClicked (Button* button);
+
+    private:
+        VisualizerEditor* editor;
+    };
+
+    ButtonResponder dataWindowButtonListener;
+
     void initializeSelectors();
 
     // Some constants
 
-	//C++11 constexpr keyword is not implemented in Visual Studio prior 2015
+    //C++11 constexpr keyword is not implemented in Visual Studio prior 2015
 #if defined _MSC_VER && _MSC_VER <= 1800
-	const char* EDITOR_TAG_TAB     = "TAB";
-	const char* EDITOR_TAG_WINDOW  = "WINDOW";
+    const char* EDITOR_TAG_TAB = "TAB";
+    const char* EDITOR_TAG_WINDOW = "WINDOW";
 #else
-    static constexpr const char* EDITOR_TAG_TAB     = "TAB";
-    static constexpr const char* EDITOR_TAG_WINDOW  = "WINDOW";
+    static constexpr const char* EDITOR_TAG_TAB = "TAB";
+    static constexpr const char* EDITOR_TAG_WINDOW = "WINDOW";
 #endif
 
     // ========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VisualizerEditor);
 };
 
-
-
-#endif  // __VISUALIZEREDITOR_H_17E6D78C__
+#endif // __VISUALIZEREDITOR_H_17E6D78C__

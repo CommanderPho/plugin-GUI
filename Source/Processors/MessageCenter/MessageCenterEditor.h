@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,11 +25,71 @@
 #define MESSAGECENTEREDITOR_H_INCLUDED
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
-#include "MessageCenter.h"
+
 #include <stdio.h>
 
-class MessageLabel;
-class MessageLog;
+class MessageCenter;
+
+/**
+    Displays information about a particular message
+ */
+class MessageLabel : public Label
+{
+public:
+    /** Constructor */
+    MessageLabel (const String& componentName = String(), const String& labelText = String(), const String& timeString = String());
+
+    /** Returns tooltip */
+    String getTooltip();
+
+    /** Add text at the beginning of a string */
+    void prependText (String text);
+
+    /** Sets the timestamp for the message */
+    void setTimeString (const String& timeString);
+
+    /** Returns the timestamp for the message */
+    String getTimeString() const;
+
+private:
+    /** Holds info about the time the message was sent or received */
+    String timestring;
+};
+
+/**
+    Holds a list of incoming or outgoing messages
+ */
+class MessageLog : public Component
+{
+public:
+    /** Constructor */
+    MessageLog (Viewport* vp);
+
+    /** Adds a new message to the log*/
+    void addMessage (MessageLabel* message);
+
+    /** Gets desired height (based on number of messages) */
+    int getDesiredHeight();
+
+    /** Called when log changes size */
+    void resized();
+
+    /** Copies the contents of the log to the clipboard */
+    void copyText();
+
+private:
+    /** Array of message labels */
+    OwnedArray<MessageLabel> messages;
+
+    /** Allows scrolling through message history */
+    Viewport* viewport;
+
+    /** Holds total height of messages */
+    int messageHeight;
+
+    /** Returns a string for each message number */
+    String getMessageNumberAsString();
+};
 
 /**
 	Holds the interface for adding events to the message queue
@@ -39,117 +99,87 @@ class MessageLog;
 */
 
 class MessageCenterEditor : public AudioProcessorEditor,
-    public Button::Listener,
-    public Label::Listener,
-    public Timer,
-    public ActionListener
+                            public Button::Listener,
+                            public Label::Listener,
+                            public Timer
 
 {
 public:
-    MessageCenterEditor(MessageCenter* owner);
+    /** Constructor */
+    MessageCenterEditor (MessageCenter* owner);
+
+    /** Destructor */
     ~MessageCenterEditor();
 
-    void paint(Graphics& g);
+    /** Renders the editor */
+    void paint (Graphics& g);
 
-    bool keyPressed(const KeyPress& key);
-
+    /** Called when UI changes size */
     void resized();
 
-    void enable();
-    void disable();
-    
+    /** Expands the editor */
     void expand();
+
+    /** Collapses the editor */
     void collapse();
 
+    /** Enables the "send" button */
     void startAcquisition();
+
+    /** Disables the "send" button */
     void stopAcquisition();
 
-    void messageReceived(bool state);
+    /** Adds an incoming message (from a processor) */
+    void addIncomingMessage (const String& message);
 
-    String getOutgoingMessage();
+    /** Adds an outgoing message (from the user) */
+    void addOutgoingMessage (const String& message, const int64 systemTime);
 
+    /** Pointer to the MessageCenter */
     MessageCenter* messageCenter;
 
 private:
+    /** Button callback */
+    void buttonClicked (Button* button) override;
 
-    void buttonClicked(Button* button);
-    void labelTextChanged(Label* slider);
-    void timerCallback();
-    bool acquisitionIsActive;
+    /** Label callback */
+    void labelTextChanged (Label* label) override {}
 
-    bool isEnabled;
-    bool isExpanded;
+    /** Label callback */
+    void editorShown (Label* label, TextEditor& editor) override;
 
-    /** Called when a new message is received. */
-    void actionListenerCallback(const String& message);
+    /** Timer callback*/
+    void timerCallback() override;
 
     /** A JUCE label used to display message text. */
-    ScopedPointer<MessageLabel> incomingMessageDisplayArea;
+    std::unique_ptr<MessageLabel> incomingMessageDisplayArea;
 
     /** A JUCE label used to input message text. */
-    ScopedPointer<MessageLabel> editableMessageDisplayArea;
-    
+    std::unique_ptr<MessageLabel> editableMessageDisplayArea;
+
     /** A JUCE button used to send messages. */
-    ScopedPointer<Button> sendMessageButton;
+    std::unique_ptr<Button> sendMessageButton;
 
     /** A log of all incoming messages. */
-    ScopedPointer<MessageLog> incomingMessageLog;
-    
+    std::unique_ptr<MessageLog> incomingMessageLog;
+
     /** A log of all outgoing messages. */
-    ScopedPointer<MessageLog> outgoingMessageLog;
-    
+    std::unique_ptr<MessageLog> outgoingMessageLog;
+
     /** A viewport to hold the log all incoming messages. */
-    ScopedPointer<Viewport> incomingMessageViewport;
-    
+    std::unique_ptr<Viewport> incomingMessageViewport;
+
     /** A viewport to hold the log of all outgoing messages. */
-    ScopedPointer<Viewport> outgoingMessageViewport;
-    
+    std::unique_ptr<Viewport> outgoingMessageViewport;
+
     Colour incomingBackground;
     Colour outgoingBackground;
-    Colour backgroundColor;
+    Colour backgroundColour;
 
-    bool firstMessageReceived;
+    bool firstMessageReceived = false;
+    bool isExpanded = false;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MessageCenterEditor);
-
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MessageCenterEditor);
 };
 
-class MessageLog : public Component
-{
-public:
-    MessageLog(Viewport * vp);
-    
-    void addMessage(MessageLabel* message);
-    
-    void paint(Graphics& g);
-    
-    int getDesiredHeight();
-    
-    void resized();
-    
-    void copyText();
-    
-private:
-    OwnedArray<MessageLabel> messages;
-    Viewport* viewport;
-    int messageHeight;
-    
-    String getMessageNumberAsString();
-};
-
-
-class MessageLabel : public Label
-{
-public:
-    MessageLabel(const String& componentName=String::empty, const String& labelText=String::empty);
-    
-    String getTooltip();
-    
-    void prependText(String text);
-    
-private:
-    String timestring;
-
-};
-
-#endif  // MESSAGECENTEREDITOR_H_INCLUDED
+#endif // MESSAGECENTEREDITOR_H_INCLUDED

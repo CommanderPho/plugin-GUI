@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2013 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -22,96 +22,64 @@
 */
 
 #include "GenericEditor.h"
+#include "VisualizerEditor.h"
 
-#include "../Parameter/ParameterEditor.h"
-#include "ChannelSelector.h"
-#include "../ProcessorGraph/ProcessorGraph.h"
-#include "../RecordNode/RecordNode.h"
-#include "../../UI/ProcessorList.h"
+#include "../../CoreServices.h"
+#include "../GenericProcessor/GenericProcessor.h"
+
 #include "../../AccessClass.h"
 #include "../../UI/EditorViewport.h"
 #include "../../UI/GraphViewer.h"
+#include "../../UI/ProcessorList.h"
+#include "../ProcessorGraph/ProcessorGraph.h"
+#include "../RecordNode/RecordNode.h"
+#include "../Settings/InfoObject.h"
+
+#include "../../UI/LookAndFeel/CustomLookAndFeel.h"
 
 #include <math.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265359
 #endif
-GenericEditor::GenericEditor(GenericProcessor* owner, bool useDefaultParameterEditors = true)
-    : AudioProcessorEditor(owner),
-    desiredWidth(150), isFading(false), accumulator(0.0), acquisitionIsActive(false),
-    drawerButton(0), drawerWidth(170),
-    drawerOpen(false), channelSelector(0), isSelected(false), isEnabled(false), isCollapsed(false), tNum(-1)
+GenericEditor::GenericEditor (GenericProcessor* owner) : AudioProcessorEditor (owner),
+                                                         desiredWidth (150),
+                                                         acquisitionIsActive (false),
+                                                         drawerWidth (25),
+                                                         drawerOpen (false),
+                                                         isSelected (false),
+                                                         isEnabled (true),
+                                                         isCollapsed (false),
+                                                         selectedStream (0),
+                                                         tNum (-1),
+                                                         drawerButtonListener (this)
 {
-    constructorInitialize(owner, useDefaultParameterEditors);
-}
-
-
-/*GenericEditor::GenericEditor (GenericProcessor* owner)
-: AudioProcessorEditor (owner), isSelected(false),
-desiredWidth(150), tNum(-1), isEnabled(true),
-accumulator(0.0), isFading(false), drawerButton(0),
-channelSelector(0)
-
-{
-    bool useDefaultParameterEditors=true;
-    constructorInitialize(owner, useDefaultParameterEditors);
-}
-*/
-GenericEditor::~GenericEditor()
-{
-    deleteAllChildren();
-}
-
-void GenericEditor::constructorInitialize(GenericProcessor* owner, bool useDefaultParameterEditors)
-{
-
     name = getAudioProcessor()->getName();
     displayName = name;
 
     nodeId = owner->getNodeId();
 
-    //MemoryInputStream mis(BinaryData::silkscreenserialized, BinaryData::silkscreenserializedSize, false);
-    //Typeface::Ptr typeface = new CustomTypeface(mis);
-    titleFont = Font ("Default", 14, Font::bold);
+    titleFont = FontOptions ("CP Mono", "Plain", 16);
 
-    if (!owner->isMerger() && !owner->isSplitter() && !owner->isUtility())
+    drawerButton = std::make_unique<DrawerButton> (getNameAndId() + " Drawer Button");
+    drawerButton->addListener (&drawerButtonListener);
+
+    if (! owner->isSplitter() && ! owner->isMerger())
     {
-LOGDD("Adding drawer button.");
+        addAndMakeVisible (drawerButton.get());
 
-        drawerButton = new DrawerButton("name");
-        drawerButton->addListener(this);
-        addAndMakeVisible(drawerButton);
-
-        if (!owner->isSink())
-        {
-            channelSelector = new ChannelSelector (true, titleFont);
-        }
-        else
-        {
-            channelSelector = new ChannelSelector (false, titleFont);
-        }
-
-        addChildComponent(channelSelector);
-        channelSelector->setVisible(false);
-
-        isSplitOrMerge=false;
-    }
-    else
-    {
-        isSplitOrMerge=true;
+        streamSelector = std::make_unique<StreamSelectorTable> (this);
+        addAndMakeVisible (streamSelector.get());
     }
 
-    backgroundGradient = ColourGradient(Colour(190, 190, 190), 0.0f, 0.0f,
-                                        Colour(185, 185, 185), 0.0f, 120.0f, false);
-    backgroundGradient.addColour(0.2f, Colour(155, 155, 155));
+    backgroundColour = Colour (10, 10, 10);
+}
 
-    addParameterEditors(useDefaultParameterEditors);
+GenericEditor::~GenericEditor()
+{
+    LOGD (getNameAndId(), "::destructor");
 
-    backgroundColor = Colour(10,10,10);
-
-    //fadeIn();
-
+    streamSelector.reset();
 }
 
 void GenericEditor::updateName()
@@ -120,11 +88,13 @@ void GenericEditor::updateName()
     repaint();
 }
 
-void GenericEditor::setDisplayName(const String& string)
+void GenericEditor::setDisplayName (const String& string)
 {
     displayName = string;
-    AccessClass::getGraphViewer()->repaint();
-    repaint();
+
+    getProcessor()->updateDisplayName (displayName);
+
+    CoreServices::updateSignalChain (this);
 }
 
 String GenericEditor::getDisplayName()
@@ -132,104 +102,274 @@ String GenericEditor::getDisplayName()
     return displayName;
 }
 
-int GenericEditor::getChannelDisplayNumber(int chan) const
+int GenericEditor::getChannelDisplayNumber (int chan) const
 {
-	return chan;
+    return chan;
 }
 
-void GenericEditor::addParameterEditors(bool useDefaultParameterEditors=true)
+void GenericEditor::addTextBoxParameterEditor (Parameter::ParameterScope scope,
+                                               const String& parameterName,
+                                               int xPos_,
+                                               int yPos_)
 {
-    if (useDefaultParameterEditors)
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::TEXTBOX_EDITOR);
+
+    addCustomParameterEditor (new TextBoxParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addToggleParameterEditor (Parameter::ParameterScope scope,
+                                              const String& parameterName,
+                                              int xPos_,
+                                              int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::TOGGLE_EDITOR);
+
+    addCustomParameterEditor (new ToggleParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addBoundedValueParameterEditor (Parameter::ParameterScope scope,
+                                                    const String& parameterName,
+                                                    int xPos_,
+                                                    int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::BOUNDED_VALUE_EDITOR);
+
+    addCustomParameterEditor (new BoundedValueParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addComboBoxParameterEditor (Parameter::ParameterScope scope,
+                                                const String& parameterName,
+                                                int xPos_,
+                                                int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::COMBOBOX_EDITOR);
+
+    addCustomParameterEditor (new ComboBoxParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addSelectedChannelsParameterEditor (Parameter::ParameterScope scope,
+                                                        const String& parameterName,
+                                                        int xPos_,
+                                                        int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::SELECTED_CHANNELS_EDITOR);
+
+    addCustomParameterEditor (new SelectedChannelsParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addMaskChannelsParameterEditor (Parameter::ParameterScope scope,
+                                                    const String& parameterName,
+                                                    int xPos_,
+                                                    int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::MASK_CHANNELS_EDITOR);
+
+    addCustomParameterEditor (new MaskChannelsParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addPathParameterEditor (Parameter::ParameterScope scope,
+                                            const String& parameterName,
+                                            int xPos_,
+                                            int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::PATH_EDITOR);
+
+    addCustomParameterEditor (new PathParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addSelectedStreamParameterEditor (Parameter::ParameterScope scope,
+                                                      const String& parameterName,
+                                                      int xPos_,
+                                                      int yPos_)
+{
+    Parameter* param = getProcessor()->getParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::SELECTED_STREAM_EDITOR);
+
+    addCustomParameterEditor (new SelectedStreamParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addTimeParameterEditor (Parameter::ParameterScope scope,
+                                            const String& parameterName,
+                                            int xPos_,
+                                            int yPos_)
+{
+    Parameter* param;
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        param = getProcessor()->getParameter (parameterName);
+    else
+        param = getProcessor()->getStreamParameter (parameterName);
+
+    param->setParameterEditorType (Parameter::ParameterEditorType::TIME_EDITOR);
+
+    addCustomParameterEditor (new TimeParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addTtlLineParameterEditor (Parameter::ParameterScope scope,
+                                               const String& parameterName,
+                                               int xPos_,
+                                               int yPos_)
+{
+    jassert (scope == Parameter::ParameterScope::STREAM_SCOPE);
+
+    Parameter* param = getProcessor()->getStreamParameter (parameterName);
+    param->setParameterEditorType (Parameter::ParameterEditorType::TTL_LINE_EDITOR);
+
+    addCustomParameterEditor (new TtlLineParameterEditor (param), xPos_, yPos_);
+}
+
+void GenericEditor::addSyncLineParameterEditor (TtlLineParameter* ttlParam,
+                                                SelectedStreamParameter* syncStreamParam,
+                                                int xPos_,
+                                                int yPos_)
+{
+    ttlParam->setParameterEditorType (Parameter::ParameterEditorType::TTL_LINE_EDITOR);
+    addCustomParameterEditor (new TtlLineParameterEditor (ttlParam, syncStreamParam), xPos_, yPos_);
+}
+
+void GenericEditor::addCustomParameterEditor (ParameterEditor* ed, int xPos_, int yPos_)
+{
+    parameterEditors.add (ed);
+    addAndMakeVisible (ed);
+    ed->setBounds (xPos_, yPos_, ed->getWidth(), ed->getHeight());
+    ed->toBack();
+}
+
+void GenericEditor::refreshColours()
+{
+    if (getProcessor()->isSource())
+        backgroundColour = getLookAndFeel().findColour (ProcessorColour::IDs::SOURCE_COLOUR);
+    else if (getProcessor()->isSink())
+        backgroundColour = getLookAndFeel().findColour (ProcessorColour::IDs::SINK_COLOUR);
+    else if (getProcessor()->isSplitter() || getProcessor()->isMerger() || getProcessor()->isAudioMonitor() || getProcessor()->isUtility())
+        backgroundColour = getLookAndFeel().findColour (ProcessorColour::IDs::UTILITY_COLOUR);
+    else if (getProcessor()->isRecordNode())
+        backgroundColour = getLookAndFeel().findColour (ProcessorColour::IDs::RECORD_COLOUR);
+    else
+        backgroundColour = getLookAndFeel().findColour (ProcessorColour::IDs::FILTER_COLOUR);
+
+    // loop though all parameter editors and update their parameter's colour
+    for (auto ed : parameterEditors)
     {
-        const int xPosInitial = 2;
-        const int yPosIntiial = 23;
+        const String parameterName = ed->getParameterName();
 
-        int xPos = 15;
-        int yPos = 30;
-
-LOGDD("Adding parameter editors.");
-
-        for (int i = 0; i < getProcessor()->getNumParameters(); i++)
+        if (getProcessor()->hasParameter (parameterName))
         {
-            ParameterEditor* p = new ParameterEditor(getProcessor(), getProcessor()->getParameterObject (i), titleFont);
-            p->setChannelSelector (channelSelector);
+            Parameter* procParam = getProcessor()->getParameter (parameterName);
 
-            if (p->hasCustomBounds())
+            if (procParam->getType() == Parameter::ParameterType::SELECTED_CHANNELS_PARAM || procParam->getType() == Parameter::ParameterType::MASK_CHANNELS_PARAM)
+                getProcessor()->setColour (parameterName, backgroundColour);
+        }
+        else if (selectedStream > 0)
+        {
+            auto currStream = getProcessor()->getDataStream (selectedStream);
+
+            if (currStream->hasParameter (parameterName))
             {
-                p->setBounds (p->getDesiredBounds().translated (xPosInitial, yPosIntiial));
+                Parameter* streamParam = currStream->getParameter (parameterName);
+
+                if (streamParam->getType() == Parameter::ParameterType::SELECTED_CHANNELS_PARAM || streamParam->getType() == Parameter::ParameterType::MASK_CHANNELS_PARAM)
+                    for (auto stream : getProcessor()->getDataStreams())
+                        getProcessor()->getDataStream (stream->getStreamId())->setColour (parameterName, backgroundColour);
             }
-            else
-            {
-                const int dWidth  = p->desiredWidth;
-                const int dHeight = p->desiredHeight;
-
-                p->setBounds (xPos, yPos, dWidth, dHeight);
-
-                yPos += dHeight;
-                yPos += 10;
-            }
-
-            addAndMakeVisible (p);
-            parameterEditors.add (p);
         }
     }
-}
 
-
-
-
-void GenericEditor::refreshColors()
-{
-
-LOGDD(getName(), " refreshing colors.");
-
-    enum
-    {
-        PROCESSOR_COLOR = 801,
-        FILTER_COLOR = 802,
-        SINK_COLOR = 803,
-        SOURCE_COLOR = 804,
-        UTILITY_COLOR = 805,
-        RECORD_COLOR = 806
-    };
-
-    if (getProcessor()->isSource())
-        backgroundColor = AccessClass::getProcessorList()->findColour(SOURCE_COLOR);// Colour(255, 0, 0);//Colour(int(0.9*255.0f),int(0.019*255.0f),int(0.16*255.0f));
-    else if (getProcessor()->isSink())
-        backgroundColor = AccessClass::getProcessorList()->findColour(SINK_COLOR);//Colour(255, 149, 0);//Colour(int(0.06*255.0f),int(0.46*255.0f),int(0.9*255.0f));
-    else if (getProcessor()->isSplitter() || getProcessor()->isMerger() || getProcessor()->isUtility())
-        backgroundColor = AccessClass::getProcessorList()->findColour(UTILITY_COLOR);//Colour(40, 40, 40);//Colour(int(0.7*255.0f),int(0.7*255.0f),int(0.7*255.0f));
-    else if (getProcessor()->isRecordNode())
-        backgroundColor = AccessClass::getProcessorList()->findColour(RECORD_COLOR);//Colour(255, 89, 0);//Colour(int(1.0*255.0f),int(0.5*255.0f),int(0.0*255.0f));
-    else
-        backgroundColor = AccessClass::getProcessorList()->findColour(FILTER_COLOR);//Colour(255, 89, 0);//Colour(int(1.0*255.0f),int(0.5*255.0f),int(0.0*255.0f));
     repaint();
-
 }
 
+int GenericEditor::getTotalWidth()
+{
+    if (isCollapsed)
+        return 25;
+
+    if (drawerButton->getToggleState())
+        return desiredWidth + streamSelector->getDesiredWidth() + 14;
+
+    return desiredWidth + 14;
+}
 
 void GenericEditor::resized()
 {
     if (! isCollapsed)
     {
-        if (drawerButton != 0)
-            drawerButton->setBounds (getWidth() - 14, 40, 10, getHeight() - 60);
+        if (streamSelector != 0)
+        {
+            if (drawerOpen)
+            {
+                streamSelector->setBounds (desiredWidth, 29, streamSelector->getDesiredWidth(), 95);
+                streamSelector->setVisible (true);
+            }
+            else
+            {
+                streamSelector->setVisible (false);
+            }
+        }
 
-        if (channelSelector != 0)
-            channelSelector->setBounds (desiredWidth - drawerWidth, 30, channelSelector->getDesiredWidth(), getHeight()-45);
+        if (drawerButton != 0)
+            drawerButton->setBounds (getTotalWidth() - 14, 40, 10, getHeight() - 60);
     }
 }
 
-
-bool GenericEditor::keyPressed(const KeyPress& key)
+bool GenericEditor::keyPressed (const KeyPress& key)
 {
     return false;
 }
 
 void GenericEditor::switchSelectedState()
 {
-LOGDD("Switching selected state");
-    isSelected = !isSelected;
+    LOGDD (getNameAndId(), " switching selected state");
+    isSelected = ! isSelected;
     repaint();
 }
 
@@ -237,8 +377,8 @@ void GenericEditor::select()
 {
     isSelected = true;
     repaint();
-    //setWantsKeyboardFocus(true);
-    //grabKeyboardFocus();
+
+    LOGD (getNameAndId(), " editor selected");
 
     editorWasClicked();
 }
@@ -253,7 +393,7 @@ void GenericEditor::makeVisible()
 {
     isSelected = true;
     repaint();
-    AccessClass::getEditorViewport()->makeEditorVisible(this);
+    AccessClass::getEditorViewport()->makeEditorVisible (this);
 }
 
 bool GenericEditor::getSelectionState()
@@ -265,34 +405,6 @@ void GenericEditor::deselect()
 {
     isSelected = false;
     repaint();
-    //setWantsKeyboardFocus(false);
-}
-
-void GenericEditor::enable()
-{
-    isEnabled = true;
-    GenericProcessor* p = (GenericProcessor*) getProcessor();
-    //p->setEnabledState (true);
-}
-
-void GenericEditor::disable()
-{
-    isEnabled = false;
-    GenericProcessor* p = (GenericProcessor*) getProcessor();
-    //p->setEnabledState (false);
-}
-
-bool GenericEditor::getEnabledState()
-{
-    GenericProcessor* p = (GenericProcessor*) getProcessor();
-    return p->isEnabledState();
-}
-
-void GenericEditor::setEnabledState(bool t)
-{
-    GenericProcessor* p = (GenericProcessor*) getProcessor();
-    p->setEnabledState(t);
-    isEnabled = p->isEnabledState();
 }
 
 void GenericEditor::setDesiredWidth (int width)
@@ -301,199 +413,185 @@ void GenericEditor::setDesiredWidth (int width)
     repaint();
 }
 
-void GenericEditor::startRecording()
-{
-//now are disabled on acquisition
-  //  if (channelSelector != 0)
-  //      channelSelector->inactivateRecButtons();
-}
-
-void GenericEditor::stopRecording()
-{
-  //  if (channelSelector != 0)
-  //      channelSelector->activateRecButtons();
-}
-
 void GenericEditor::editorStartAcquisition()
 {
-	startAcquisition();
-LOGDD("GenericEditor received message to start acquisition.");
+    LOGDD (getNameAndId(), " received message to start acquisition.");
 
-	if (channelSelector != 0)
-	{
-		channelSelector->startAcquisition();
-		channelSelector->inactivateRecButtons();
-	}
+    startAcquisition();
 
-    for (int n = 0; n < parameterEditors.size(); n++)
+    if (streamSelector != 0)
     {
+        streamSelector->startAcquisition();
+    }
 
-        if (parameterEditors[n]->shouldDeactivateDuringAcquisition)
-            parameterEditors[n]->setEnabled(false);
+    for (auto param : getProcessor()->getParameters())
+    {
+        if (param->shouldDeactivateDuringAcquisition())
+        {
+            param->setEnabled (false);
 
+            if (param->getType() == Parameter::ParameterType::SELECTED_STREAM_PARAM
+                && ((SelectedStreamParameter*) param)->shouldSyncWithStreamSelector())
+            {
+                streamSelector->setEnabled (false);
+            }
+        }
+    }
+
+    for (auto stream : getProcessor()->dataStreams)
+    {
+        for (auto param : stream->getParameters())
+        {
+            if (param->shouldDeactivateDuringAcquisition())
+                param->setEnabled (false);
+        }
+    }
+
+    // Disable Visualizer parameters that should not be active during acquisition
+    if (isVisualizerEditor() && ((VisualizerEditor*) this)->canvas != nullptr)
+    {
+        for (auto* param : ((VisualizerEditor*) this)->canvas->getParameters())
+        {
+            if (param->shouldDeactivateDuringAcquisition())
+            {
+                param->setEnabled (false);
+
+                if (param->getType() == Parameter::ParameterType::SELECTED_STREAM_PARAM
+                    && ((SelectedStreamParameter*) param)->shouldSyncWithStreamSelector())
+                {
+                    streamSelector->setEnabled (false);
+                }
+            }
+        }
     }
 
     acquisitionIsActive = true;
-
 }
 
 void GenericEditor::editorStopAcquisition()
 {
-	stopAcquisition();
+    LOGDD (getNameAndId(), " received message to stop acquisition.");
 
-	if (channelSelector != 0)
-	{
-		channelSelector->stopAcquisition();
-		channelSelector->activateRecButtons();
-	}
+    stopAcquisition();
 
-    for (int n = 0; n < parameterEditors.size(); n++)
+    if (streamSelector != 0)
     {
+        streamSelector->stopAcquisition();
+    }
 
-        if (parameterEditors[n]->shouldDeactivateDuringAcquisition)
-            parameterEditors[n]->setEnabled(true);
+    for (auto param : getProcessor()->getParameters())
+    {
+        if (param->shouldDeactivateDuringAcquisition())
+        {
+            param->setEnabled (true);
 
+            if (param->getType() == Parameter::ParameterType::SELECTED_STREAM_PARAM
+                && ((SelectedStreamParameter*) param)->shouldSyncWithStreamSelector())
+            {
+                streamSelector->setEnabled (true);
+            }
+        }
+    }
+
+    for (auto stream : getProcessor()->dataStreams)
+    {
+        for (auto param : stream->getParameters())
+        {
+            if (param->shouldDeactivateDuringAcquisition())
+                param->setEnabled (true);
+        }
+    }
+
+    // Disable Visualizer parameters that should not be active during acquisition
+    if (isVisualizerEditor() && ((VisualizerEditor*) this)->canvas != nullptr)
+    {
+        for (auto* param : ((VisualizerEditor*) this)->canvas->getParameters())
+        {
+            if (param->shouldDeactivateDuringAcquisition())
+            {
+                param->setEnabled (true);
+
+                if (param->getType() == Parameter::ParameterType::SELECTED_STREAM_PARAM
+                    && ((SelectedStreamParameter*) param)->shouldSyncWithStreamSelector())
+                {
+                    streamSelector->setEnabled (true);
+                }
+            }
+        }
     }
 
     acquisitionIsActive = false;
-
 }
 
-void GenericEditor::startAcquisition() {}
-void GenericEditor::stopAcquisition() {}
-
-void GenericEditor::fadeIn()
+void GenericEditor::paint (Graphics& g)
 {
-    isFading = true;
-    startTimer(10);
-}
-
-void GenericEditor::paint(Graphics& g)
-{
-    int offset = 0;
-
     if (isEnabled)
-        g.setColour (backgroundColor);
+        g.setColour (backgroundColour);
     else
-        g.setColour (Colours::lightgrey);
+        g.setColour (findColour (ThemeColours::widgetBackground));
 
-    // draw colored background
     if (! isCollapsed)
     {
-        g.fillRect (1, 1, getWidth() - (2 + offset), getHeight() - 2);
-        // draw gray workspace
-        g.setGradientFill (backgroundGradient);
-        g.fillRect (1, 22, getWidth() - 2, getHeight() - 29);
+        // Paint titlebar and bottom edge
+        Path topBottomRoundedEdge;
+        topBottomRoundedEdge.addRoundedRectangle (1, 1, getWidth() - 2, getHeight() - 2, 5.0f, 5.0f, true, true, true, true);
+
+        g.fillPath (topBottomRoundedEdge);
+
+        // Paint body
+        g.setGradientFill (getBackgroundGradient());
+        Path mainBody;
+        mainBody.addRectangle (1, 23, getWidth() - 2, getHeight() - 30);
+        g.fillPath (mainBody);
     }
     else
     {
-        g.fillAll();
-    }
-
-    g.setFont (titleFont);
-    g.setFont (16);
-
-    if (isEnabled)
-    {
-        g.setColour(Colours::white);
-    }
-    else
-    {
-        g.setColour(Colours::grey);
+        g.fillRoundedRectangle (1, 1, getWidth() - 2, getHeight() - 2, 5.0f);
     }
 
     // draw title
-    if (!isCollapsed)
+    if (! isCollapsed)
     {
-        // if (!getProcessor()->isMerger() && !getProcessor()->isSplitter())
-        //      g.drawText(name+" ("+String(nodeId)+")", 6, 5, 500, 15, Justification::left, false);
-        // else
-        g.drawText (displayName.toUpperCase(), 10, 5, 500, 15, Justification::left, false);
+        g.setColour (isEnabled ? Colours::white : findColour (ThemeColours::defaultText).withAlpha (0.5f));
+        g.setFont (FontOptions ("Fira Mono", "Plain", 13));
+        g.drawText (String (nodeId), 8, 5, 30, 15, Justification::left, false);
+        g.setFont (titleFont);
 
+        int titleWidth = getWidth() - 38;
+        if (isVisualizerEditor())
+            titleWidth = getWidth() - 78;
+
+        g.drawText (displayName.toUpperCase(), 35, 4, titleWidth, 15, Justification::left, true);
     }
     else
     {
-        g.addTransform(AffineTransform::rotation(-M_PI/2.0));
-        g.drawText (displayName.toUpperCase(), - getHeight() + 6, 5, 500, 15, Justification::left, false);
-        g.addTransform(AffineTransform::rotation(M_PI/2.0));
+        g.addTransform (AffineTransform::rotation (-M_PI / 2.0));
+        g.setColour (isEnabled ? Colours::white : findColour (ThemeColours::defaultText).withAlpha (0.5f));
+        g.setFont (FontOptions ("CP Mono", "Plain", 14));
+        g.drawText (displayName.toUpperCase(), -getHeight() + 6, 5, getHeight() - 8, 15, Justification::left, true);
+        g.addTransform (AffineTransform::rotation (M_PI / 2.0));
     }
 
     if (isSelected)
     {
-        //g.setColour(Colours::yellow);
-        //g.drawRect(0,0,getWidth(),getHeight(),1.0);
-        g.setColour(Colours::yellow.withAlpha(0.5f));
-
-    }
-    else
-    {
-        g.setColour(Colours::black);
-    }
-
-    // draw highlight box
-    g.drawRect(0,0,getWidth(),getHeight(),2.0);
-
-    if (isFading)
-    {
-        g.setColour(Colours::black.withAlpha((float)(10.0-accumulator)/10.0f));
-        if (getWidth() > 0 && getHeight() > 0)
-            g.fillAll();
-    }
-
-}
-
-void GenericEditor::timerCallback()
-{
-    accumulator++;
-
-    repaint();
-
-    if (accumulator > 10.0)
-    {
-        stopTimer();
-        isFading = false;
+        // draw highlight box
+        g.setColour (Colours::yellow);
+        g.drawRoundedRectangle (1, 1, getWidth() - 2, getHeight() - 2, 5.0f, 2.0f);
     }
 }
 
-void GenericEditor::buttonClicked(Button* button)
+void GenericEditor::ButtonResponder::buttonClicked (Button* button)
 {
-
-LOGDD("Button clicked.");
-
-    checkDrawerButton(button);
-
-    buttonEvent(button); // needed to inform subclasses of
-    // button event
+    editor->checkDrawerButton (button);
 }
 
-
-bool GenericEditor::checkDrawerButton(Button* button)
+bool GenericEditor::checkDrawerButton (Button* button)
 {
-    if (button == drawerButton)
+    if (button == drawerButton.get())
     {
-        if (drawerButton->getToggleState())
-        {
-
-            channelSelector->setVisible(true);
-
-            drawerWidth = channelSelector->getDesiredWidth() + 20;
-
-            desiredWidth += drawerWidth;
-            drawerOpen = true;
-
-        }
-        else
-        {
-
-            channelSelector->setVisible(false);
-
-            desiredWidth -= drawerWidth;
-            drawerOpen = false;
-        }
+        drawerOpen = drawerButton->getToggleState();
 
         AccessClass::getEditorViewport()->refreshEditors();
-
-        deselect();
 
         return true;
     }
@@ -501,27 +599,30 @@ bool GenericEditor::checkDrawerButton(Button* button)
     {
         return false;
     }
-
 }
 
-void GenericEditor::sliderValueChanged(Slider* slider)
+void GenericEditor::updateDelayAndTTLMonitors()
 {
-    sliderEvent(slider);
+    for (auto stream : getProcessor()->getDataStreams())
+    {
+        delayMonitors[stream->getStreamId()] = streamSelector->getDelayMonitor (stream);
+        ttlMonitors[stream->getStreamId()] = streamSelector->getTTLMonitor (stream);
+
+        streamSelector->getTTLMonitor (stream)->updateSettings (stream->getEventChannels());
+    }
 }
 
-void GenericEditor::update()
+void GenericEditor::update (bool isEnabled_)
 {
+    isEnabled = isEnabled_;
 
-LOGDD("Editor for ");
+    GenericProcessor* p = getProcessor();
 
-    GenericProcessor* p = (GenericProcessor*)getProcessor();
-
-LOGDD(p->getName(), " updating settings.");
-
-    updateSettings();
+    LOGDD (getNameAndId(), " editor updating settings");
 
     int numChannels;
-    if (!p->isSink())
+
+    if (! p->isSink())
     {
         numChannels = p->getNumOutputs();
     }
@@ -530,135 +631,66 @@ LOGDD(p->getName(), " updating settings.");
         numChannels = p->getNumInputs();
     }
 
-    if (channelSelector != 0)
-    {
-        channelSelector->setNumChannels(numChannels);
+    if (p->getDataStreams().size() > 0)
+        selectedStream = p->getDataStreams().getFirst()->getStreamId();
+    else
+        selectedStream = 0;
 
-        for (int i = 0; i < numChannels; i++)
+    if (streamSelector != nullptr)
+    {
+        streamSelector->beginUpdate();
+
+        delayMonitors.clear();
+        ttlMonitors.clear();
+
+        for (auto stream : p->getDataStreams())
         {
-            //LOGDD(p->channels[i]->getRecordState());
-            channelSelector->setRecordStatus(i, p->getDataChannel(i)->getRecordState());
+            LOGD ("Editor ", getNameAndId(), " updating stream ", stream->getName());
+
+            streamSelector->add (stream);
+        }
+
+        selectedStream = streamSelector->finishedUpdate();
+
+        updateDelayAndTTLMonitors();
+
+        if (numChannels == 0)
+        {
+            if (drawerButton != nullptr)
+            {
+                drawerButton->setToggleState (false, sendNotification);
+                drawerButton->setVisible (false);
+            }
+        }
+        else
+        {
+            if (drawerButton != nullptr)
+                drawerButton->setVisible (true);
         }
     }
 
-    if (numChannels == 0)
-    {
-        if (drawerButton != 0)
-            drawerButton->setVisible(false);
-    }
-    else
-    {
-        if (drawerButton != 0)
-            drawerButton->setVisible(true);
-    }
+    updateSettings(); // update custom settings
 
-    updateVisualizer(); // does nothing unless this method
-    // has been implemented
-    
-    EditorViewport* ev = AccessClass::getEditorViewport();
-    if(!ev->loadingConfig)
-    {
-        File recoveryFile = CoreServices::getSavedStateDirectory().getChildFile("recoveryConfig.xml");
-        ev->saveState(recoveryFile);
-    }
+    updateSelectedStream (getCurrentStream());
 
+    updateVisualizer(); // does nothing unless this method has been implemented
 }
 
-const DataChannel* GenericEditor::getChannel(int chan) const
+void GenericEditor::setTTLState (uint16 streamId, int bit, bool state)
 {
-    return getProcessor()->getDataChannel(chan);
-
-}
-
-const EventChannel* GenericEditor::getEventChannel(int chan) const
-{
-    return getProcessor()->getEventChannel(chan);
-}
-
-const SpikeChannel* GenericEditor::getSpikeChannel(int chan) const
-{
-	return getProcessor()->getSpikeChannel(chan);
-}
-
-Array<int> GenericEditor::getActiveChannels()
-{
-    if (!isSplitOrMerge)
+    if (ttlMonitors.find (streamId) != ttlMonitors.end())
     {
-        Array<int> a = channelSelector->getActiveChannels();
-        return a;
-    }
-    else
-    {
-        Array<int> a;
-        return a;
+        if (ttlMonitors[streamId] != nullptr)
+            ttlMonitors[streamId]->setState (bit, state);
     }
 }
 
-bool GenericEditor::getRecordStatus(int chan)
+void GenericEditor::setMeanLatencyMs (uint16 streamId, float latencyMs)
 {
-    if (!isSplitOrMerge)
+    if (delayMonitors.find (streamId) != delayMonitors.end())
     {
-        return channelSelector->getRecordStatus(chan);
-    }
-    else
-    {
-        return false;
-    }
-}
-
-Array<bool> GenericEditor::getRecordStatusArray()
-{
-
-    Array<bool> recordStatuses;
-    recordStatuses.resize(getProcessor()->getNumOutputs());
-
-    for (int i = 0; i < getProcessor()->getNumOutputs(); i++)
-    {
-        if (channelSelector != nullptr)
-            recordStatuses.set(i,channelSelector->getRecordStatus(i));
-        else
-            recordStatuses.set(i,false);
-    }
-
-    return recordStatuses;
-
-}
-
-bool GenericEditor::getAudioStatus(int chan)
-{
-    if (!isSplitOrMerge)
-    {
-        return channelSelector->getAudioStatus(chan);
-    }
-    else
-    {
-        return false;
-    }
-}
-
-void GenericEditor::getChannelSelectionState(int chan, bool* p, bool* r, bool* a)
-{
-    if (!isSplitOrMerge)
-    {
-        *p = channelSelector->getParamStatus(chan);
-        *r = channelSelector->getRecordStatus(chan);
-        *a = channelSelector->getAudioStatus(chan);
-    }
-    else
-    {
-        *p = false;
-        *r = false;
-        *a = false;
-    }
-}
-
-void GenericEditor::setChannelSelectionState(int chan, bool p, bool r, bool a)
-{
-    if (!isSplitOrMerge)
-    {
-        channelSelector->setParamStatus(chan, p);
-        channelSelector->setRecordStatus(chan, r);
-        channelSelector->setAudioStatus(chan, a);
+        if (delayMonitors[streamId] != nullptr)
+            delayMonitors[streamId]->setDelay (latencyMs);
     }
 }
 
@@ -669,34 +701,36 @@ bool GenericEditor::getCollapsedState()
 
 void GenericEditor::switchCollapsedState()
 {
+    setCollapsedState (! isCollapsed);
+}
 
-    if (!getProcessor()->isMerger() && !getProcessor()->isSplitter())
+void GenericEditor::setCollapsedState (bool state)
+{
+    if (! getProcessor()->isMerger() && ! getProcessor()->isSplitter())
     {
-
-        if (isCollapsed)
+        if (! state && isCollapsed)
         {
-            // open it up
-            desiredWidth = originalWidth;
             isCollapsed = false;
 
+            for (int i = 0; i < getNumChildComponents(); i++)
+            {
+                Component* c = getChildComponent (i);
+
+                if (c == drawerButton.get() && selectedStream == 0)
+                    continue;
+
+                c->setVisible (true);
+            }
         }
-        else
+        else if (state && ! isCollapsed)
         {
-            originalWidth = desiredWidth;
-            desiredWidth = 25;
             isCollapsed = true;
-        }
 
-        for (int i = 0; i < getNumChildComponents(); i++)
-        {
-            Component* c = getChildComponent(i);
-            c->setVisible(!isCollapsed);
-        }
-
-        if (channelSelector != nullptr)
-        {
-            if (!drawerOpen)
-                channelSelector->setVisible(false);
+            for (int i = 0; i < getNumChildComponents(); i++)
+            {
+                Component* c = getChildComponent (i);
+                c->setVisible (false);
+            }
         }
 
         collapsedStateChanged();
@@ -705,35 +739,36 @@ void GenericEditor::switchCollapsedState()
     }
 }
 
-void GenericEditor::saveEditorParameters(XmlElement* xml)
+void GenericEditor::saveToXml (XmlElement* xml)
 {
+    xml->setAttribute ("isCollapsed", isCollapsed);
+    xml->setAttribute ("isDrawerOpen", drawerOpen);
+    xml->setAttribute ("displayName", displayName);
 
-    xml->setAttribute("isCollapsed", isCollapsed);
-    xml->setAttribute("displayName", displayName);
+    if (streamSelector != nullptr)
+        xml->setAttribute ("activeStream", streamSelector->getViewedIndex());
 
-    saveCustomParameters(xml);
-
+    saveCustomParametersToXml (xml);
 }
 
-void GenericEditor::loadEditorParameters(XmlElement* xml)
+void GenericEditor::loadFromXml (XmlElement* xml)
 {
+    setCollapsedState (xml->getBoolAttribute ("isCollapsed", false));
 
-    bool isCollapsed = xml->getBoolAttribute("isCollapsed", false);
+    drawerOpen = xml->getBoolAttribute ("isDrawerOpen", false);
+    drawerButton->setToggleState (drawerOpen, dontSendNotification);
 
-    if (isCollapsed)
-    {
-        switchCollapsedState();
-    }
+    displayName = xml->getStringAttribute ("displayName", name);
+    getProcessor()->updateDisplayName (displayName);
 
-    displayName = xml->getStringAttribute("displayName", name);
+    loadCustomParametersFromXml (xml);
 
-    loadCustomParameters(xml);
-
+    if (streamSelector != nullptr)
+        streamSelector->setViewedIndex (xml->getIntAttribute ("activeStream", 0));
 }
 
 GenericEditor* GenericEditor::getSourceEditor()
 {
-
     GenericProcessor* sourceNode = getProcessor()->getSourceNode();
 
     if (sourceNode != nullptr)
@@ -767,40 +802,32 @@ bool GenericEditor::isUtility()
     return getProcessor()->isUtility();
 }
 
-void GenericEditor::buttonEvent(Button* button)
-{
-
-}
-
-
 /////////////////////// BUTTONS ///////////////////////////////
 
-DrawerButton::DrawerButton(const String& name) : Button(name)
+DrawerButton::DrawerButton (const String& name) : Button (name)
 {
-    setClickingTogglesState(true);
+    setClickingTogglesState (true);
 }
 
 DrawerButton::~DrawerButton()
 {
-
 }
 
-void DrawerButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void DrawerButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
     if (isMouseOver)
-        g.setColour(Colour(210,210,210));
+        g.setColour (findColour (ThemeColours::defaultFill).withAlpha (0.5f));
     else
-        g.setColour(Colour(110, 110, 110));
+        g.setColour (findColour (ThemeColours::defaultFill));
 
-    g.drawVerticalLine(3, 0.0f, getHeight());
-    g.drawVerticalLine(5, 0.0f, getHeight());
-    g.drawVerticalLine(7, 0.0f, getHeight());
-
+    g.drawVerticalLine (3, 0.0f, getHeight());
+    g.drawVerticalLine (5, 0.0f, getHeight());
+    g.drawVerticalLine (7, 0.0f, getHeight());
 }
 
-UtilityButton::UtilityButton(String label_, Font font_) :
-    Button(label_), label(label_), font(font_)
+UtilityButton::UtilityButton (String label_) : Button (label_), label (label_), isUsingCustomFont (false)
 {
+    font = FontOptions ("Fira Code", "Regular", 14.0f);
 
     roundUL = true;
     roundUR = true;
@@ -809,23 +836,19 @@ UtilityButton::UtilityButton(String label_, Font font_) :
 
     radius = 5.0f;
 
-    font.setHeight(12.0f);
-
-    setEnabledState(true);
-
+    setEnabledState (true);
 }
 
 UtilityButton::~UtilityButton()
 {
-
 }
 
 bool UtilityButton::getEnabledState()
 {
-	return isEnabled;
+    return isEnabled;
 }
 
-void UtilityButton::setCorners(bool UL, bool UR, bool LL, bool LR)
+void UtilityButton::setCorners (bool UL, bool UR, bool LL, bool LR)
 {
     roundUL = UL;
     roundUR = UR;
@@ -833,177 +856,59 @@ void UtilityButton::setCorners(bool UL, bool UR, bool LL, bool LR)
     roundLR = LR;
 }
 
-void UtilityButton::setEnabledState(bool state)
+void UtilityButton::setEnabledState (bool state)
 {
-
     isEnabled = state;
-
-    if (state)
-    {
-        selectedGrad = ColourGradient(Colour(240,179,12),0.0,0.0,
-                                      Colour(207,160,33),0.0, 20.0f,
-                                      false);
-        selectedOverGrad = ColourGradient(Colour(209,162,33),0.0, 5.0f,
-                                          Colour(190,150,25),0.0, 0.0f,
-                                          false);
-        neutralGrad = ColourGradient(Colour(220,220,220),0.0,0.0,
-                                     Colour(170,170,170),0.0, 20.0f,
-                                     false);
-        neutralOverGrad = ColourGradient(Colour(180,180,180),0.0,5.0f,
-                                         Colour(150,150,150),0.0, 0.0,
-                                         false);
-        fontColor = Colours::darkgrey;
-
-    }
-    else
-    {
-
-        selectedGrad = ColourGradient(Colour(240,240,240),0.0,0.0,
-                                      Colour(200,200,200),0.0, 20.0f,
-                                      false);
-        selectedOverGrad = ColourGradient(Colour(240,240,240),0.0,0.0,
-                                          Colour(200,200,200),0.0, 20.0f,
-                                          false);
-        neutralGrad = ColourGradient(Colour(240,240,240),0.0,0.0,
-                                     Colour(200,200,200),0.0, 20.0f,
-                                     false);
-        neutralOverGrad = ColourGradient(Colour(240,240,240),0.0,0.0,
-                                         Colour(200,200,200),0.0, 20.0f,
-                                         false);
-        fontColor = Colours::white;
-    }
+    setEnabled (state);
 
     repaint();
 }
 
-void UtilityButton::setRadius(float r)
+void UtilityButton::setRadius (float r)
 {
     radius = r;
 }
 
-void UtilityButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void UtilityButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
+    isEnabled = Button::isEnabled();
 
-    g.setColour(Colours::grey);
-    g.fillPath(outlinePath);
+    Colour backgroundColour = findColour (ThemeColours::widgetBackground);
 
     if (getToggleState())
     {
-        if (isMouseOver)
-            g.setGradientFill(selectedOverGrad);
-        else
-            g.setGradientFill(selectedGrad);
+        backgroundColour = findColour (ThemeColours::highlightedFill);
     }
+
+    auto baseColour = backgroundColour.withMultipliedSaturation (hasKeyboardFocus (true) ? 1.3f : 1.0f)
+                          .withMultipliedAlpha (isEnabled ? 1.0f : 0.5f);
+
+    if (isButtonDown || isMouseOver)
+        baseColour = baseColour.contrasting (isButtonDown ? 0.2f : 0.05f);
+
+    g.setColour (baseColour);
+    g.fillPath (outlinePath);
+
+    g.setColour (findColour (ThemeColours::outline).withAlpha (isEnabled ? 1.0f : 0.5f));
+    g.strokePath (outlinePath, PathStrokeType (1.0f));
+
+    g.setFont (font);
+
+    if (! isEnabled || isButtonDown)
+        g.setColour (baseColour.contrasting().withAlpha (0.4f));
     else
-    {
-        if (isMouseOver)
-            g.setGradientFill(neutralOverGrad);
-        else
-            g.setGradientFill(neutralGrad);
-    }
+        g.setColour (baseColour.contrasting());
 
-    AffineTransform a = AffineTransform::scale(0.98f, 0.94f, float(getWidth())/2.0f,
-                                               float(getHeight())/2.0f);
-    g.fillPath(outlinePath, a);
-
-
-    //int stringWidth = font.getStringWidth(getName());
-
-    g.setFont(font);
-
-    g.setColour(fontColor);
-    g.drawText(label,0,0,getWidth(),getHeight(),Justification::centred,true);
-
-    //g.drawSingleLineText(getName(), getWidth()/2 - stringWidth/2, 12);
-
-    // if (getToggleState() == true)
-    //       g.setColour(Colours::orange);
-    //   else
-    //       g.setColour(Colours::darkgrey);
-
-    //   if (isMouseOver)
-    //       g.setColour(Colours::white);
-
-    //   g.fillRect(0,0,getWidth(),getHeight());
-
-    //   font.setHeight(10);
-    //   g.setFont(font);
-    //   g.setColour(Colours::black);
-
-    //   g.drawRect(0,0,getWidth(),getHeight(),1.0);
-
-    //g.drawText(getName(),0,0,getWidth(),getHeight(),Justification::centred,true);
-    // if (isButtonDown)
-    // {
-    //     g.setColour(Colours::white);
-    // }
-
-    // int thickness = 1;
-    // int offset = 3;
-
-    // g.fillRect(getWidth()/2-thickness,
-    //            offset,
-    //            thickness*2,
-    //            getHeight()-offset*2);
-
-    // g.fillRect(offset,
-    //            getHeight()/2-thickness,
-    //            getWidth()-offset*2,
-    //            thickness*2);
+    g.drawFittedText (label, 1, 1, getWidth() - 2, getHeight() - 2, Justification::centred, 2, 1.0f);
 }
 
 void UtilityButton::resized()
 {
+    if (! isUsingCustomFont)
+        font = font.withHeight (getHeight() * 0.65f);
 
     outlinePath.clear();
-
-    if (roundUL)
-    {
-        outlinePath.startNewSubPath(radius, 0);
-    }
-    else
-    {
-        outlinePath.startNewSubPath(0, 0);
-    }
-
-    if (roundUR)
-    {
-        outlinePath.lineTo(getWidth()-radius, 0);
-        outlinePath.addArc(getWidth()-radius*2, 0, radius*2, radius*2, 0, 0.5*double_Pi);
-    }
-    else
-    {
-        outlinePath.lineTo(getWidth(), 0);
-    }
-
-    if (roundLR)
-    {
-        outlinePath.lineTo(getWidth(), getHeight()-radius);
-        outlinePath.addArc(getWidth()-radius*2, getHeight()-radius*2, radius*2, radius*2, 0.5*double_Pi, double_Pi);
-    }
-    else
-    {
-        outlinePath.lineTo(getWidth(), getHeight());
-    }
-
-    if (roundLL)
-    {
-        outlinePath.lineTo(radius, getHeight());
-        outlinePath.addArc(0, getHeight()-radius*2, radius*2, radius*2, double_Pi, 1.5*double_Pi);
-    }
-    else
-    {
-        outlinePath.lineTo(0, getHeight());
-    }
-
-    if (roundUL)
-    {
-        outlinePath.lineTo(0, radius);
-        outlinePath.addArc(0, 0, radius*2, radius*2, 1.5*double_Pi, 2.0*double_Pi);
-    }
-
-    outlinePath.closeSubPath();
-
+    outlinePath.addRoundedRectangle (1.0f, 1.0f, (float) getWidth() - 2.0f, (float) getHeight() - 2.0f, radius, radius, roundUL, roundUR, roundLL, roundLR);
 }
 
 String UtilityButton::getLabel()
@@ -1011,144 +916,116 @@ String UtilityButton::getLabel()
     return label;
 }
 
-void UtilityButton::setLabel(String label_)
+void UtilityButton::setLabel (String label_)
 {
     label = label_;
     repaint();
 }
 
-TriangleButton::TriangleButton(int direction_) : Button("Arrow")
+void UtilityButton::setFont (const FontOptions& newFont)
 {
-	direction = direction_;
+    if (font != newFont)
+    {
+        font = newFont;
+        isUsingCustomFont = true;
+        repaint();
+    }
+}
+
+TriangleButton::TriangleButton (int direction_) : Button ("Arrow")
+{
+    direction = direction_;
 }
 
 TriangleButton::~TriangleButton()
 {
-
 }
 
-void TriangleButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void TriangleButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
-
-    //  g.fillAll(Colours::orange);
-    // g.setColour(Colours::black);
-    // g.drawRect(0,0,getWidth(),getHeight(),1.0);
-
     if (isMouseOver)
     {
-        g.setColour(Colours::grey);
+        g.setColour (Colours::grey);
     }
     else
     {
-        g.setColour(Colours::black);
+        g.setColour (Colours::black);
     }
 
     if (isButtonDown)
     {
-        g.setColour(Colours::white);
+        g.setColour (Colours::white);
     }
 
     int inset = 1;
     int x1, y1, x2, y2, x3;
 
     x1 = inset;
-    x2 = getWidth()/2;
-    x3 = getWidth()-inset;
+    x2 = getWidth() / 2;
+    x3 = getWidth() - inset;
 
     if (direction == 1) // up
     {
-        y1 = getHeight()-inset;
+        y1 = getHeight() - inset;
         y2 = inset;
-
     }
     else if (direction == 2) // down
     {
         y1 = inset;
-        y2 = getHeight()-inset;
+        y2 = getHeight() - inset;
     }
 
-    g.drawLine(x1, y1, x2, y2);
-    g.drawLine(x2, y2, x3, y1);
-    g.drawLine(x3, y1, x1, y1);
-
-
+    g.drawLine (x1, y1, x2, y2);
+    g.drawLine (x2, y2, x3, y1);
+    g.drawLine (x3, y1, x1, y1);
 }
 
-LoadButton::LoadButton() : ImageButton("Load")
+LoadButton::LoadButton (const String& name) : ImageButton (name)
 {
+    Image icon = ImageCache::getFromMemory (BinaryData::upload_png,
+                                            BinaryData::upload_pngSize);
 
-    Image icon = ImageCache::getFromMemory(BinaryData::upload2_png,
-                                           BinaryData::upload2_pngSize);
-
-    setImages(false, // resizeButtonNowToFitThisImage
-              true,  // rescaleImagesWhenButtonSizeChanges
-              true,  // preserveImageProprotions
-              icon,  // normalImage
-              1.0,   // imageOpacityWhenNormal
-              Colours::white, // overlayColourWhenNormal
-              icon,  // overImage
-              1.0,   // imageOpacityWhenOver
-              Colours::yellow, // overlayColourWhenOver
-              icon,  // downImage
-              1.0,   // imageOpacityWhenDown
-              Colours::yellow // overlayColourWhenDown
-             );
-
+    setImages (false, // resizeButtonNowToFitThisImage
+               true, // rescaleImagesWhenButtonSizeChanges
+               true, // preserveImageProprotions
+               icon, // normalImage
+               1.0, // imageOpacityWhenNormal
+               Colours::white, // overlayColourWhenNormal
+               icon, // overImage
+               1.0, // imageOpacityWhenOver
+               Colours::yellow, // overlayColourWhenOver
+               icon, // downImage
+               1.0, // imageOpacityWhenDown
+               Colours::yellow // overlayColourWhenDown
+    );
 }
 
 LoadButton::~LoadButton()
 {
-
 }
 
-SaveButton::SaveButton() : ImageButton("Save")
+SaveButton::SaveButton (const String& name) : ImageButton (name)
 {
-    Image icon = ImageCache::getFromMemory(BinaryData::floppy5_png,
-                                           BinaryData::floppy5_pngSize);
+    Image icon = ImageCache::getFromMemory (BinaryData::floppy_png,
+                                            BinaryData::floppy_pngSize);
 
-    setImages(false, // resizeButtonNowToFitThisImage
-              true,  // rescaleImagesWhenButtonSizeChanges
-              true,  // preserveImageProprotions
-              icon,  // normalImage
-              1.0,   // imageOpacityWhenNormal
-              Colours::white, // overlayColourWhenNormal
-              icon,  // overImage
-              1.0,   // imageOpacityWhenOver
-              Colours::yellow, // overlayColourWhenOver
-              icon,  // downImage
-              1.0,   // imageOpacityWhenDown
-              Colours::yellow // overlayColourWhenDown
-             );
+    setImages (false, // resizeButtonNowToFitThisImage
+               true, // rescaleImagesWhenButtonSizeChanges
+               true, // preserveImageProprotions
+               icon, // normalImage
+               1.0, // imageOpacityWhenNormal
+               Colours::white, // overlayColourWhenNormal
+               icon, // overImage
+               1.0, // imageOpacityWhenOver
+               Colours::yellow, // overlayColourWhenOver
+               icon, // downImage
+               1.0, // imageOpacityWhenDown
+               Colours::yellow // overlayColourWhenDown
+    );
 }
 
 SaveButton::~SaveButton()
 {
-
-}
-
-
-void GenericEditor::updateParameterButtons(int parameterIndex)
-{
-    if (parameterEditors.size() == 0)
-    {
-        //Checks if there is a parameter editor, and stops a bug if there isn't.
-LOGDD("No parameterEditors");
-    }
-    else
-    {
-        if (parameterIndex == -1)
-        {
-            for (int i = 0; i < parameterEditors.size(); ++i)
-            {
-                parameterEditors[i]->updateChannelSelectionUI();
-            }
-        }
-        else
-        {
-            parameterEditors[parameterIndex]->updateChannelSelectionUI();
-        }
-LOGDD("updateParameterButtons");
-    }
 }
 
 String GenericEditor::getName()
@@ -1156,7 +1033,12 @@ String GenericEditor::getName()
     return name;
 }
 
-void GenericEditor::tabNumber(int t)
+String GenericEditor::getNameAndId()
+{
+    return name + " (" + String (getProcessor()->getNodeId()) + ")";
+}
+
+void GenericEditor::tabNumber (int t)
 {
     tNum = t;
 }
@@ -1166,51 +1048,78 @@ int GenericEditor::tabNumber()
     return tNum;
 }
 
-void GenericEditor::switchSource(int) { }
+void GenericEditor::switchSource (int) {}
 
-void GenericEditor::switchSource() { }
+void GenericEditor::switchSource() {}
 
 GenericProcessor* GenericEditor::getProcessor() const
 {
-    return (GenericProcessor*)getAudioProcessor();
+    return (GenericProcessor*) getAudioProcessor();
 }
 
-void GenericEditor::switchDest() { }
+void GenericEditor::switchDest() {}
 
+void GenericEditor::switchIO (int) {}
 
-void GenericEditor::switchIO(int) { }
-
-int GenericEditor::getPathForEditor(GenericEditor* editor)
+int GenericEditor::getPathForEditor (GenericEditor* editor)
 {
     return -1;
 }
 
-void GenericEditor::sliderEvent(Slider* slider) {}
-
 void GenericEditor::editorWasClicked() {}
 
-Colour GenericEditor::getBackgroundColor()
+Colour GenericEditor::getBackgroundColour()
 {
-    if (getProcessor()->isEnabledState())
-        return backgroundColor;
+    if (isEnabled)
+        return backgroundColour;
     else
         return Colours::grey;
 }
 
+void GenericEditor::setBackgroundColour (Colour c)
+{
+    backgroundColour = c;
+
+    repaint();
+}
+
 ColourGradient GenericEditor::getBackgroundGradient()
 {
+    backgroundGradient = ColourGradient::vertical (findColour (ThemeColours::componentBackground).darker (0.1f), 0.0f, findColour (ThemeColours::componentBackground).brighter (0.1f), 120.0f);
+
     return backgroundGradient;
 }
 
 void GenericEditor::updateSettings() {}
 
+void GenericEditor::updateView()
+{
+    const MessageManagerLock mml;
+
+    //for (auto ed : parameterEditors)
+    //{
+    //    ed->updateView();
+    //}
+}
+
+ParameterEditor* GenericEditor::getParameterEditor (const String& parameterName)
+{
+    for (auto e : parameterEditors)
+    {
+        if (e->getParameterName().equalsIgnoreCase (parameterName))
+            return e;
+    }
+
+    return nullptr;
+}
+
+void GenericEditor::updateCustomView() {}
+
 void GenericEditor::updateVisualizer() {}
 
-void GenericEditor::channelChanged (int channel, bool newState) {}
+void GenericEditor::saveCustomParametersToXml (XmlElement* xml) {}
 
-void GenericEditor::saveCustomParameters(XmlElement* xml) { }
-
-void GenericEditor::loadCustomParameters(XmlElement* xml) { }
+void GenericEditor::loadCustomParametersFromXml (XmlElement* xml) {}
 
 void GenericEditor::collapsedStateChanged() {}
 
@@ -1220,231 +1129,299 @@ Array<GenericEditor*> GenericEditor::getConnectedEditors()
     return a;
 }
 
+void GenericEditor::updateSelectedStream (uint16 streamId)
+{
+    LOGD (getNameAndId(), " updating selected stream to ", streamId);
+
+    selectedStream = streamId;
+
+    if (streamSelector != nullptr)
+    {
+        auto dataStreams = getProcessor()->getDataStreams();
+
+        for (int i = 0; i < dataStreams.size(); i++)
+        {
+            if (dataStreams[i]->getStreamId() == streamId)
+            {
+                streamSelector->setViewedIndex (i);
+                break;
+            }
+        }
+    }
+
+    bool streamAvailable = streamId > 0 ? true : false;
+
+    for (auto ed : parameterEditors)
+    {
+        if (ed->shouldUpdateOnSelectedStreamChanged() == false)
+            continue;
+
+        const String parameterName = ed->getParameterName();
+
+        if (getProcessor()->hasParameter (parameterName))
+        {
+            ed->setParameter (getProcessor()->getParameter (ed->getParameterName()));
+        }
+        else
+        {
+            if (streamAvailable)
+            {
+                auto stream = getProcessor()->getDataStream (streamId);
+
+                if (stream->hasParameter (parameterName))
+                {
+                    Parameter* streamParam = stream->getParameter (parameterName);
+                    ed->setParameter (streamParam);
+                }
+                else
+                {
+                    continue;
+                }
+            }
+            else
+            {
+                ed->setParameter (nullptr);
+            }
+        }
+
+        ed->updateView();
+    }
+
+    selectedStreamHasChanged();
+}
+
+void GenericEditor::selectedStreamHasChanged() {}
+
+void GenericEditor::streamEnabledStateChanged (uint16 streamId, bool isEnabled, bool isLoading)
+{
+    if (streamSelector != nullptr)
+        streamSelector->setStreamEnabledState (streamId, isEnabled);
+}
 
 /***************************/
-ColorButton::ColorButton(String label_, Font font_) :
-    Button(label_), label(label_), font(font_)
+ColourButton::ColourButton (String label_, FontOptions font_) : Button (label_), label (label_), font (font_)
 {
     userDefinedData = -1;
-    fontColor = juce::Colours::white;
-    backgroundColor = juce::Colours::darkgrey;
+    fontColour = juce::Colours::white;
+    backgroundColour = juce::Colours::darkgrey;
     vert = false;
-    setEnabledState(true);
+    setEnabledState (true);
     showEnabledStatus = false;
 }
 
-ColorButton::~ColorButton()
+ColourButton::~ColourButton()
 {
-
 }
 
-bool ColorButton::getEnabledState()
+bool ColourButton::getEnabledState()
 {
-	return isEnabled;
+    return isEnabled;
 }
 
-void ColorButton::setShowEnabled(bool state)
+void ColourButton::setShowEnabled (bool state)
 {
     showEnabledStatus = state;
     repaint();
 }
 
-void ColorButton::setEnabledState(bool state)
+void ColourButton::setEnabledState (bool state)
 {
-
     isEnabled = state;
 
     repaint();
 }
 
-void ColorButton::setUserDefinedData(int d)
+void ColourButton::setUserDefinedData (int d)
 {
     userDefinedData = d;
 }
-int ColorButton::getUserDefinedData()
+int ColourButton::getUserDefinedData()
 {
     return userDefinedData;
 }
 
-void ColorButton::setVerticalOrientation(bool state)
+void ColourButton::setVerticalOrientation (bool state)
 {
     vert = state;
     repaint();
 }
 
-void ColorButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void ColourButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
-
     if (isEnabled)
     {
-        g.fillAll(backgroundColor);
+        g.fillAll (backgroundColour);
     }
     else
     {
         int fac = 3;
-        g.fillAll(Colour::fromRGB(backgroundColor.getRed() / fac, backgroundColor.getGreen() / fac, backgroundColor.getBlue() / fac));
+        g.fillAll (Colour::fromRGB (backgroundColour.getRed() / fac, backgroundColour.getGreen() / fac, backgroundColour.getBlue() / fac));
     }
-
-
-    /*
-    if (getToggleState())
-    {
-    if (isMouseOver)
-    g.setGradientFill(selectedOverGrad);
-    else
-    g.setGradientFill(selectedGrad);
-    }
-    else
-    {
-    if (isMouseOver)
-    g.setGradientFill(neutralOverGrad);
-    else
-    g.setGradientFill(neutralGrad);
-    }
-    */
 
     if (isMouseOver)
     {
-        g.setColour(Colours::white);
-        g.drawRect(0, 0, getWidth(), getHeight());
+        g.setColour (Colours::white);
+        g.drawRect (0, 0, getWidth(), getHeight());
     }
 
-    g.setFont(font);
-    g.setColour(fontColor);
+    g.setFont (font);
+    g.setColour (fontColour);
 
     if (vert)
     {
-        g.addTransform(AffineTransform::rotation(-M_PI / 2.0));
-        g.drawText(label, 0, -getHeight(), getHeight(), getWidth(), Justification::left, false);
-        g.addTransform(AffineTransform::rotation(M_PI / 2.0));
+        g.addTransform (AffineTransform::rotation (-M_PI / 2.0));
+        g.drawText (label, 0, -getHeight(), getHeight(), getWidth(), Justification::left, false);
+        g.addTransform (AffineTransform::rotation (M_PI / 2.0));
     }
     else
     {
         if (showEnabledStatus)
         {
             if (isEnabled)
-                g.drawText("[+] " + label, 0, 0, getWidth(), getHeight(), Justification::left, true);
+                g.drawText ("[+] " + label, 0, 0, getWidth(), getHeight(), Justification::left, true);
             else
-                g.drawText("[-] " + label, 0, 0, getWidth(), getHeight(), Justification::left, true);
+                g.drawText ("[-] " + label, 0, 0, getWidth(), getHeight(), Justification::left, true);
         }
         else
-            g.drawText(label, 0, 0, getWidth(), getHeight(), Justification::centred, true);
-
+            g.drawText (label, 0, 0, getWidth(), getHeight(), Justification::centred, true);
     }
-
 }
 
-
-String ColorButton::getLabel()
+String ColourButton::getLabel()
 {
     return label;
 }
 
-void ColorButton::setColors(Colour foreground, Colour background)
+void ColourButton::setColours (Colour foreground, Colour background)
 {
-    fontColor = foreground;
-    backgroundColor = background;
+    fontColour = foreground;
+    backgroundColour = background;
 }
 
-void ColorButton::setLabel(String label_)
+void ColourButton::setLabel (String label_)
 {
     label = label_;
     repaint();
 }
 
-
-ThresholdSlider::ThresholdSlider(Font f) : Slider("name"), font(f)
+ThresholdSlider::ThresholdSlider (FontOptions f) : Slider ("name"), font (f)
 {
-
-	setSliderStyle(Slider::Rotary);
-	setRange(-400, 400.0f, 10.0f);
-	setValue(-20.0f);
-	setTextBoxStyle(Slider::NoTextBox, false, 40, 20);
-
+    setSliderStyle (Slider::Rotary);
+    setRange (-400, 400.0f, 10.0f);
+    setValue (-20.0f);
+    setTextBoxStyle (Slider::NoTextBox, false, 40, 20);
 }
 
 ThresholdSlider::~ThresholdSlider()
 {
-
 }
 
-void ThresholdSlider::paint(Graphics& g)
+void ThresholdSlider::paint (Graphics& g)
 {
+    ColourGradient grad = ColourGradient (Colour (40, 40, 40), 0.0f, 0.0f, Colour (80, 80, 80), 0.0, 40.0f, false);
 
-	ColourGradient grad = ColourGradient(Colour(40, 40, 40), 0.0f, 0.0f,
-		Colour(80, 80, 80), 0.0, 40.0f, false);
+    Path p;
+    p.addPieSegment (3, 3, getWidth() - 6, getHeight() - 6, 5 * MathConstants<double>::pi / 4 - 0.2, 5 * MathConstants<double>::pi / 4 + 3 * MathConstants<double>::pi / 2 + 0.2, 0.5);
 
-	Path p;
-	p.addPieSegment(3, 3, getWidth() - 6, getHeight() - 6, 5 * double_Pi / 4 - 0.2, 5 * double_Pi / 4 + 3 * double_Pi / 2 + 0.2, 0.5);
+    g.setGradientFill (grad);
+    g.fillPath (p);
 
-	g.setGradientFill(grad);
-	g.fillPath(p);
+    String valueString;
 
-	String valueString;
+    if (isActive)
+    {
+        p = makeRotaryPath (getMinimum(), getMaximum(), getValue());
+        g.setColour (Colour (240, 179, 12));
+        g.fillPath (p);
 
-	if (isActive)
-	{
-		p = makeRotaryPath(getMinimum(), getMaximum(), getValue());
-		g.setColour(Colour(240, 179, 12));
-		g.fillPath(p);
+        valueString = String ((int) getValue());
+    }
+    else
+    {
+        valueString = "";
 
-		valueString = String((int)getValue());
-	}
-	else
-	{
+        for (int i = 0; i < valueArray.size(); i++)
+        {
+            p = makeRotaryPath (getMinimum(), getMaximum(), valueArray[i]);
+            g.setColour (Colours::lightgrey.withAlpha (0.4f));
+            g.fillPath (p);
+            valueString = String ((int) valueArray.getLast());
+        }
+    }
 
-		valueString = "";
+    font = font.withHeight (9.0);
+    g.setFont (font);
+    int stringWidth = GlyphArrangement::getStringWidthInt (font, valueString);
 
-		for (int i = 0; i < valueArray.size(); i++)
-		{
-			p = makeRotaryPath(getMinimum(), getMaximum(), valueArray[i]);
-			g.setColour(Colours::lightgrey.withAlpha(0.4f));
-			g.fillPath(p);
-			valueString = String((int)valueArray.getLast());
-		}
+    g.setFont (font);
 
-	}
-
-	font.setHeight(9.0);
-	g.setFont(font);
-	int stringWidth = font.getStringWidth(valueString);
-
-	g.setFont(font);
-
-	g.setColour(Colours::darkgrey);
-	g.drawSingleLineText(valueString, getWidth() / 2 - stringWidth / 2, getHeight() / 2 + 3);
-
+    g.setColour (Colours::darkgrey);
+    g.drawSingleLineText (valueString, getWidth() / 2 - stringWidth / 2, getHeight() / 2 + 3);
 }
 
-Path ThresholdSlider::makeRotaryPath(double min, double max, double val)
+Path ThresholdSlider::makeRotaryPath (double min, double max, double val)
 {
+    Path p;
 
-	Path p;
+    double start;
+    double range = 0;
+    if (val > 0)
+    {
+        start = 0;
+        range = (val) / (1.3 * max) * MathConstants<double>::pi;
+    }
+    if (val < 0)
+    {
+        start = -(val) / (1.3 * min) * MathConstants<double>::pi;
+        range = 0;
+    }
+    p.addPieSegment (6, 6, getWidth() - 12, getHeight() - 12, start, range, 0.65);
 
-	double start;
-	double range = 0;
-	if (val > 0)
-	{
-		start = 0;
-		range = (val) / (1.3*max)*double_Pi;
-	}
-	if (val < 0) {
-		start = -(val) / (1.3*min)*double_Pi;
-		range = 0;
-	}
-	p.addPieSegment(6, 6, getWidth() - 12, getHeight() - 12, start, range, 0.65);
-
-	return p;
-
+    return p;
 }
 
-void ThresholdSlider::setActive(bool t)
+void ThresholdSlider::setActive (bool t)
 {
-	isActive = t;
-	repaint();
+    isActive = t;
+    repaint();
 }
 
-void ThresholdSlider::setValues(Array<double> v)
+void ThresholdSlider::setValues (Array<double> v)
 {
-	valueArray = v;
+    valueArray = v;
+}
+
+LevelMonitor::LevelMonitor (GenericProcessor* p) : Button ("LevelMonitor")
+{
+    processor = p;
+    updateFreq = 60; //10Hz
+    fillPercentage = 0.0;
+    lastUpdateTime = 0.0;
+    stateChangeSinceLastUpdate = false;
+}
+
+LevelMonitor::~LevelMonitor() {}
+
+void LevelMonitor::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
+{
+    g.setColour (findColour (ThemeColours::outline));
+    g.drawRoundedRectangle (1, 1, this->getWidth() - 2, this->getHeight() - 2, 3, 1);
+    g.setColour (findColour (ThemeColours::widgetBackground));
+    g.fillRoundedRectangle (1, 1, this->getWidth() - 2, this->getHeight() - 2, 3);
+
+    if (fillPercentage < 0.7)
+        g.setColour (Colours::yellow);
+    else if (fillPercentage < 0.9)
+        g.setColour (Colours::orange);
+    else
+        g.setColour (Colours::red);
+
+    float barHeight = (this->getHeight() - 4) * fillPercentage;
+    g.fillRoundedRectangle (2, this->getHeight() - 2 - barHeight, this->getWidth() - 4, barHeight, 2);
+}
+
+void LevelMonitor::setFillPercentage (float fill_)
+{
+    fillPercentage = fill_;
+    repaint();
 }

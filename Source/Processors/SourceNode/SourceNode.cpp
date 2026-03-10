@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -22,244 +22,158 @@
 */
 
 #include "SourceNode.h"
-#include "../SourceNode/SourceNodeEditor.h"
-#include <stdio.h>
 #include "../../AccessClass.h"
 #include "../PluginManager/OpenEphysPlugin.h"
+#include "../SourceNode/SourceNodeEditor.h"
+#include <stdio.h>
 
 #include "../../Utils/Utils.h"
 
+#include "../Events/Event.h"
+#include "../Settings/DataStream.h"
 
-SourceNode::SourceNode (const String& name_, DataThreadCreator dt)
-    : GenericProcessor      (name_)
-    , sourceCheckInterval   (2000)
-    , wasDisabled           (true)
-    , dataThread            (nullptr)
-    , ttlState              (0)
+SourceNode::SourceNode (const String& name_, DataThreadCreator dataThreadCreator)
+    : GenericProcessor (name_)
 {
-    setProcessorType (PROCESSOR_TYPE_SOURCE);
+    setProcessorType (Plugin::Processor::SOURCE);
 
-    dataThread = dt (this);
+    dataThread = dataThreadCreator (this);
 
     if (dataThread != nullptr)
     {
         if (! dataThread->foundInputSource())
         {
-            setEnabledState (false);
+            isEnabled = false;
         }
-		resizeBuffers();
+        resizeBuffers();
     }
     else
     {
-        setEnabledState (false);
-        //   eventChannelState = 0;
+        isEnabled = false;
     }
 
     // check for input source every few seconds
     startTimer (sourceCheckInterval);
-
-    timestamp = 0;
 }
-
 
 SourceNode::~SourceNode()
 {
     if (dataThread->isThreadRunning())
     {
-        LOGD("Forcing thread to stop.");
+        LOGD (getName(), "forcing DataThread to stop.");
         dataThread->stopThread (500);
     }
 }
 
-bool SourceNode::hasEditor() const
+bool SourceNode::generatesTimestamps() const
 {
-	return true;
-}
-
-bool SourceNode::isGeneratesTimestamps() const
-{
-	return true;
+    return true;
 }
 
 DataThread* SourceNode::getThread() const
 {
-	return dataThread;
+    return dataThread;
 }
 
-int SourceNode::getTTLState() const
-{
-	return ttlState;
-}
-
-//This is going to be quite slow, since is reallocating everything, but it's the 
+//This is going to be quite slow, since is reallocating everything, but it's the
 //safest way to handle a possible varying number of subprocessors
 void SourceNode::resizeBuffers()
 {
-	inputBuffers.clear();
-	eventCodeBuffers.clear();
-	eventStates.clear();
-	if (dataThread != nullptr)
-	{
-		dataThread->resizeBuffers();
-		int numSubProcs = dataThread->getNumSubProcessors();
-		for (int i = 0; i < numSubProcs; i++)
-		{
-			inputBuffers.add(dataThread->getBufferAddress(i));
-			eventCodeBuffers.add(new MemoryBlock(10000*sizeof(uint64)));
-			eventStates.add(0);
-		}
-	}
+    inputBuffers.clear();
+    eventCodeBuffers.clear();
+    eventStates.clear();
+
+    if (dataThread != nullptr)
+    {
+        dataThread->resizeBuffers();
+
+        for (int i = 0; i < dataStreams.size(); i++)
+        {
+            inputBuffers.add (dataThread->getBufferAddress (i));
+            eventCodeBuffers.add (new MemoryBlock (10000 * sizeof (uint64)));
+            eventStates.add (0);
+        }
+    }
 }
 
-
-void SourceNode::requestChainUpdate()
+void SourceNode::initialize (bool signalChainIsLoading)
 {
-    CoreServices::updateSignalChain (getEditor());
+    dataThread->initialize (signalChainIsLoading);
 }
 
-
-void SourceNode::getEventChannelNames (StringArray& names)
+bool SourceNode::isReady()
 {
-    if (dataThread != 0)
-        dataThread->getEventChannelNames(names);
+    if (dataThread != nullptr)
+    {
+        return dataThread->isReady();
+    }
+    return false;
 }
 
+void SourceNode::registerParameters()
+{
+    dataThread->registerParameters();
+}
+
+void SourceNode::requestSignalChainUpdate()
+{
+    CoreServices::updateSignalChain (this);
+}
 
 void SourceNode::updateSettings()
 {
-	if (dataThread)
-	{
-		dataThread->updateChannels();
-		resizeBuffers();
-		int nChans = dataChannelArray.size();
-		for (int i = 0; i < nChans; i++)
-		{
-			String unit = dataThread->getChannelUnits(i);
-			if (unit.isNotEmpty())
-				dataChannelArray[i]->setDataUnits(unit);
-		}
-	}
+    if (dataThread)
+    {
+        dataThread->updateSettings (&continuousChannels,
+                                    &eventChannels, // must return 1 for every stream
+                                    &spikeChannels,
+                                    &dataStreams,
+                                    &devices,
+                                    &configurationObjects);
+
+        resizeBuffers();
+
+        for (int i = 0; i < continuousChannels.size(); i++)
+            continuousChannels[i]->addProcessor (this);
+
+        for (int i = 0; i < eventChannels.size(); i++)
+            eventChannels[i]->addProcessor (this);
+
+        for (int i = 0; i < spikeChannels.size(); i++)
+            spikeChannels[i]->addProcessor (this);
+
+        for (int i = 0; i < dataStreams.size(); i++)
+            dataStreams[i]->addProcessor (this);
+
+        isEnabled = dataThread->foundInputSource();
+
+        LOGD (getName(), " isEnabled = ", isEnabled, " (updateSettings)");
+    }
 }
 
-
-void SourceNode::actionListenerCallback (const String& msg)
+void SourceNode::parameterValueChanged (Parameter* parameter)
 {
-    LOGDD(msg);
-
-    if (msg.equalsIgnoreCase ("HI"))
-    {
-        LOGDD("HI.");
-        // dataThread->setOutputHigh();
-        ttlState = 1;
-    }
-    else if (msg.equalsIgnoreCase ("LO"))
-    {
-        LOGDD("LO.");
-        // dataThread->setOutputLow();
-        ttlState = 0;
-    }
+    dataThread->parameterValueChanged (parameter);
 }
 
-
-float SourceNode::getSampleRate(int sub) const
+float SourceNode::getSampleRate (int streamId) const
 {
     if (dataThread != nullptr)
-        return dataThread->getSampleRate(sub);
-    else
-        return 44100.0;
+    {
+        for (auto& stream : dataStreams)
+            if (stream->getStreamId() == streamId)
+                return stream->getSampleRate();
+    }
+    return 44100.0;
 }
-
 
 float SourceNode::getDefaultSampleRate() const
 {
     if (dataThread != nullptr)
-        return dataThread->getSampleRate(0);
+        return dataStreams[0]->getSampleRate();
     else
         return 44100.0;
 }
-
-int SourceNode::getDefaultNumDataOutputs(DataChannel::DataChannelTypes type, int sub) const
-{
-	if (dataThread)
-		return dataThread->getNumDataOutputs(type, sub);
-	else return 0;
-}
-
-float SourceNode::getBitVolts (const DataChannel* chan) const
-{
-    if (dataThread != 0)
-        return dataThread->getBitVolts (chan);
-    else
-        return 1.0f;
-}
-
-void SourceNode::setChannelInfo(int channel, String name, float bitVolts)
-{
-	dataChannelArray[channel]->setName(name);
-	dataChannelArray[channel]->setBitVolts(bitVolts);
-}
-
-void SourceNode::createEventChannels()
-{
-	ttlChannels.clear();
-	if (dataThread)
-	{
-		//Create base TTL event channels
-		int nSubs = dataThread->getNumSubProcessors();
-		for (int i = 0; i < nSubs; i++)
-		{
-			int nChans = dataThread->getNumTTLOutputs(i);
-			nChans = jmin(nChans, 64); //Just 64 TTL channels per source for now
-			if (nChans > 0)
-			{
-				EventChannel* chan = new EventChannel(EventChannel::TTL, nChans, 0, dataThread->getSampleRate(i), this, i);
-				chan->setName(getName() + " source TTL events input");
-				chan->setDescription("TTL Events coming from the hardware source processor \"" + getName() + "\"");
-				chan->setIdentifier("sourceevent");
-				eventChannelArray.add(chan);
-				ttlChannels.add(chan);
-			}
-			else
-				ttlChannels.add(nullptr);
-		}
-		//Add other events that the source might create
-		Array<EventChannel*> events;
-		dataThread->createExtraEvents(events);
-		eventChannelArray.addArray(events);
-	}
-}
-
-void SourceNode::setEnabledState (bool newState)
-{
-    if (newState && ! dataThread->foundInputSource())
-    {
-        isEnabled = false;
-
-        if (editor != nullptr)
-            editor->disable();
-    }
-    else
-    {
-        isEnabled = newState;
-
-        if (editor != nullptr)
-        {
-            if (newState)
-                editor->enable();
-            else
-                editor->disable();
-        }
-        
-    }
-}
-
-
-void SourceNode::setParameter (int parameterIndex, float newValue)
-{
-    editor->updateParameterButtons (parameterIndex);
-    LOGDD("Got parameter change notification");
-}
-
 
 AudioProcessorEditor* SourceNode::createEditor()
 {
@@ -274,21 +188,20 @@ AudioProcessorEditor* SourceNode::createEditor()
 
     if (editor == nullptr)
     {
-        editor = new SourceNodeEditor (this, true);
+        editor = std::make_unique<SourceNodeEditor> (this);
     }
 
-    return editor;
+    return editor.get();
 }
-
 
 bool SourceNode::tryEnablingEditor()
 {
     if (! isSourcePresent())
     {
-        LOGDD("No input source found.");
         return false;
     }
-    else if (isEnabled)
+
+    if (isEnabled)
     {
         // If we're already enabled (e.g. if we're being called again
         // due to timerCallback()), then there's no need to go through
@@ -296,49 +209,35 @@ bool SourceNode::tryEnablingEditor()
         return true;
     }
 
-    LOGD("Input source found.");
-    setEnabledState (true);
+    LOGD (getName(), " -- input source found!");
 
-    GenericEditor* ed = getEditor();
-    CoreServices::highlightEditor (ed);
+    CoreServices::updateSignalChain (this);
+
     return true;
 }
-
 
 void SourceNode::timerCallback()
 {
     if (! tryEnablingEditor() && isEnabled)
     {
-        LOGD("Input source lost.");
-        setEnabledState (false);
-        GenericEditor* ed = getEditor();
-        CoreServices::highlightEditor (ed);
+        LOGD ("Input source lost.");
+        isEnabled = false;
+
+        CoreServices::updateSignalChain (this);
     }
 }
-
-
-bool SourceNode::isReady()
-{
-    return isSourcePresent() && dataThread->isReady();
-}
-
 
 bool SourceNode::isSourcePresent() const
 {
     return dataThread && dataThread->foundInputSource();
 }
 
-
-bool SourceNode::enable()
+bool SourceNode::startAcquisition()
 {
-    LOGD("Source node received enable signal");
-
-    wasDisabled = false;
-
-    stopTimer();
-
-    if (dataThread != nullptr)
+    if (isSourcePresent())
     {
+        stopTimer(); // stop checking for source connection
+
         dataThread->startAcquisition();
         return true;
     }
@@ -348,124 +247,101 @@ bool SourceNode::enable()
     }
 }
 
-
-bool SourceNode::disable()
+bool SourceNode::stopAcquisition()
 {
-    LOGD("Source node received disable signal");
-
     if (dataThread != nullptr)
         dataThread->stopAcquisition();
 
-    startTimer (2000); // timer to check for connected source
+    eventStates.clear();
 
-    wasDisabled = true;
+    for (int i = 0; i < dataStreams.size(); i++)
+    {
+        eventStates.add (0);
+    }
 
-    LOGD("SourceNode returning true.");
+    startTimer (sourceCheckInterval); // timer to check for connected source
 
     return true;
 }
 
-
-void SourceNode::acquisitionStopped()
+void SourceNode::connectionLost()
 {
-    if (! wasDisabled)
+    CoreServices::setAcquisitionStatus (false);
+
+    CoreServices::sendStatusMessage ("Data acquisition stopped by " + getName());
+
+    CoreServices::updateSignalChain (this);
+
+    startTimer (sourceCheckInterval); // timer to check for re-established connection
+}
+
+String SourceNode::handleConfigMessage (const String& msg)
+{
+    return dataThread->handleConfigMessage (msg);
+}
+
+void SourceNode::handleBroadcastMessage (const String& msg, const int64 messageTimeMilliseconds)
+{
+    dataThread->handleBroadcastMessage (msg, messageTimeMilliseconds);
+}
+
+void SourceNode::broadcastDataThreadMessage (const String& msg)
+{
+    broadcastMessage (msg);
+}
+
+void SourceNode::sendDataThreadConfigMessage (GenericProcessor* destProcessor, const String& msg)
+{
+    sendConfigMessage (destProcessor, msg);
+}
+
+void SourceNode::process (AudioBuffer<float>& buffer)
+{
+    int copiedChannels = 0;
+
+    for (int streamIdx = 0; streamIdx < inputBuffers.size(); streamIdx++)
     {
-        LOGD("Source node sending signal to UI.");
+        int channelsToCopy = getNumOutputsForStream (streamIdx);
 
-        AccessClass::getUIComponent()->disableCallbacks();
-        setEnabledState (false);
+        int nSamples = inputBuffers[streamIdx]->readAllFromBuffer (buffer,
+                                                                   &sampleNumber,
+                                                                   &timestamp,
+                                                                   static_cast<uint64*> (eventCodeBuffers[streamIdx]->getData()),
+                                                                   buffer.getNumSamples(),
+                                                                   copiedChannels,
+                                                                   channelsToCopy);
 
-        GenericEditor* ed = (GenericEditor*) getEditor();
-        CoreServices::highlightEditor (ed);
-    }
-}
+        copiedChannels += channelsToCopy;
 
-int SourceNode::getNumSubProcessors() const
-{
-	if (!dataThread) return 0;
-	return dataThread->getNumSubProcessors();
-}
+        setTimestampAndSamples (sampleNumber,
+                                timestamp,
+                                nSamples,
+                                dataStreams[streamIdx]->getStreamId());
 
-void SourceNode::process(AudioSampleBuffer& buffer)
-{
-	int nSubs = dataThread->getNumSubProcessors();
-	int copiedChannels = 0;
-
-	for (int sub = 0; sub < nSubs; sub++)
-	{
-		int channelsToCopy = getNumOutputs(sub);
-		
-		int nSamples = inputBuffers[sub]->readAllFromBuffer(buffer, &timestamp, static_cast<uint64*>(eventCodeBuffers[sub]->getData()), buffer.getNumSamples(), copiedChannels, channelsToCopy);
-		copiedChannels += channelsToCopy;
-
-		setTimestampAndSamples(timestamp, nSamples, sub); 
-
-		if (ttlChannels[sub])
-		{
-			int numEventChannels = ttlChannels[sub]->getNumChannels();
-			// fill event buffer
-			uint64 last = eventStates[sub];
-			for (int i = 0; i < nSamples; ++i)
-			{
-				uint64 current = *(static_cast<uint64*>(eventCodeBuffers[sub]->getData()) + i);
-				//If there has been no change to the TTL word, avoid doing anything at all here
-				if (last != current)
-				{
-					//Create a TTL event for each bit that has changed
-					for (int c = 0; c < numEventChannels; ++c)
-					{
-						if (((current >> c) & 0x01) != ((last >> c) & 0x01))
-						{
-							TTLEventPtr event = TTLEvent::createTTLEvent(ttlChannels[sub], timestamp + i, &current, sizeof(uint64), c);
-							addEvent(ttlChannels[sub], event, i);
-						}
-					}
-					last = current;
-				}
-			}
-			eventStates.set(sub, last);
-		}
-	}
-}
-
-
-void SourceNode::saveCustomParametersToXml (XmlElement* parentElement)
-{
-    XmlElement* channelXml = parentElement->createNewChildElement ("CHANNEL_INFO");
-    if (dataThread->usesCustomNames())
-    {
-        Array<ChannelCustomInfo> channelInfo;
-        dataThread->getChannelInfo (channelInfo);
-        for (int i = 0; i < channelInfo.size(); ++i)
+        if (eventChannels[streamIdx])
         {
-            XmlElement* chan = channelXml->createNewChildElement ("CHANNEL");
-            chan->setAttribute ("name",     channelInfo[i].name);
-            chan->setAttribute ("number",   i);
-            chan->setAttribute ("gain",     channelInfo[i].gain);
-        }
-    }
-}
+            int maxTTLBits = eventChannels[streamIdx]->getMaxTTLBits();
 
+            uint64 lastCode = eventStates[streamIdx];
 
-void SourceNode::loadCustomParametersFromXml()
-{
-    if (parametersAsXml != nullptr)
-    {
-        // use parametersAsXml to restore state
-        forEachXmlChildElement (*parametersAsXml, xmlNode)
-        {
-            if (xmlNode->hasTagName ("CHANNEL_INFO"))
+            for (int sample = 0; sample < nSamples; ++sample)
             {
-                forEachXmlChildElementWithTagName (*xmlNode, chan, "CHANNEL")
-                {
-                    const int number = chan->getIntAttribute ("number");
-                    const float gain = chan->getDoubleAttribute ("gain");
-                    String name = chan->getStringAttribute ("name");
+                uint64 currentCode = *(static_cast<uint64*> (eventCodeBuffers[streamIdx]->getData()) + sample);
 
-                    dataThread->modifyChannelGain (number, gain);
-                    dataThread->modifyChannelName (number, name);
+                //If there has been no change to the TTL word, avoid doing anything at all here
+                if (lastCode != currentCode)
+                {
+                    Array<TTLEventPtr> events = TTLEvent::createTTLEvent (eventChannels[streamIdx],
+                                                                          sampleNumber + sample,
+                                                                          currentCode);
+
+                    for (auto& event : events)
+                        addEvent (event, sample);
+
+                    lastCode = currentCode;
                 }
             }
+            eventStates.set (streamIdx, lastCode);
         }
     }
 }

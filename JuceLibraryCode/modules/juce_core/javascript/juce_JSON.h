@@ -1,34 +1,39 @@
 /*
   ==============================================================================
 
-   This file is part of the juce_core module of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission to use, copy, modify, and/or distribute this software for any purpose with
-   or without fee is hereby granted, provided that the above copyright notice and this
-   permission notice appear in all copies.
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD
-   TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN
-   NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
-   DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
-   IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
-   CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   ------------------------------------------------------------------------------
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   NOTE! This permissive ISC license applies ONLY to files within the juce_core module!
-   All other JUCE modules are covered by a dual GPL/commercial license, so if you are
-   using any other modules, be sure to check that you also comply with their license.
+   Or:
 
-   For more details, visit www.juce.com
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-#ifndef JUCE_JSON_H_INCLUDED
-#define JUCE_JSON_H_INCLUDED
-
+namespace juce
+{
 
 //==============================================================================
 /**
@@ -39,6 +44,8 @@
     object to JSON-formatted text.
 
     @see var
+
+    @tags{Core}
 */
 class JUCE_API  JSON
 {
@@ -52,7 +59,7 @@ public:
         it will contain an error message.
 
         If you're not interested in the error message, you can use one of the other
-        shortcut parse methods, which simply return a var::null if the parsing fails.
+        shortcut parse methods, which simply return a var() if the parsing fails.
 
         Note that this will only parse valid JSON, which means that the item given must
         be either an object or an array definition. If you want to also be able to parse
@@ -62,7 +69,7 @@ public:
 
     /** Attempts to parse some JSON-formatted text, and returns the result as a var object.
 
-        If the parsing fails, this simply returns var::null - if you need to find out more
+        If the parsing fails, this simply returns var() - if you need to find out more
         detail about the parse error, use the alternative parse() method which returns a Result.
 
         Note that this will only parse valid JSON, which means that the item given must
@@ -77,7 +84,7 @@ public:
         Note that this is just a short-cut for reading the entire file into a string and
         parsing the result.
 
-        If the parsing fails, this simply returns var::null - if you need to find out more
+        If the parsing fails, this simply returns var() - if you need to find out more
         detail about the parse error, use the alternative parse() method which returns a Result.
     */
     static var parse (const File& file);
@@ -88,19 +95,97 @@ public:
         Note that this is just a short-cut for reading the entire stream into a string and
         parsing the result.
 
-        If the parsing fails, this simply returns var::null - if you need to find out more
+        If the parsing fails, this simply returns var() - if you need to find out more
         detail about the parse error, use the alternative parse() method which returns a Result.
     */
     static var parse (InputStream& input);
+
+    enum class Spacing
+    {
+        none,           ///< All optional whitespace should be omitted
+        singleLine,     ///< All output should be on a single line, but with some additional spacing, e.g. after commas and colons
+        multiLine,      ///< Newlines and spaces will be included in the output, in order to make it easy to read for humans
+    };
+
+    enum class Encoding
+    {
+        utf8,           ///< Use UTF-8 avoiding escape sequences for non-ASCII characters, this is the default behaviour
+        ascii,          ///< Use ASCII characters only, unicode characters will be encoded using UTF-16 escape sequences
+    };
+
+    /**
+        Allows formatting var objects as JSON with various configurable options.
+    */
+    class [[nodiscard]] FormatOptions
+    {
+    public:
+        /** Returns a copy of this Formatter with the specified spacing. */
+        FormatOptions withSpacing (Spacing x) const
+        {
+            return withMember (*this, &FormatOptions::spacing, x);
+        }
+
+        /** Returns a copy of this Formatter with the specified maximum number of decimal places.
+            This option determines the precision of floating point numbers in scientific notation.
+        */
+        FormatOptions withMaxDecimalPlaces (int x) const
+        {
+            return withMember (*this, &FormatOptions::maxDecimalPlaces, x);
+        }
+
+        /** Returns a copy of this Formatter with the specified indent level.
+            This should only be necessary when serialising multiline nested types.
+        */
+        FormatOptions withIndentLevel (int x) const
+        {
+            return withMember (*this, &FormatOptions::indent, x);
+        }
+
+        /** Returns a copy of this Formatter with the specified encoding.
+            Use this to force a JSON to be ASCII characters only.
+        */
+        FormatOptions withEncoding (Encoding x) const
+        {
+            return withMember (*this, &FormatOptions::encoding, x);
+        }
+
+        /** Returns the spacing used by this Formatter. */
+        Spacing getSpacing()      const { return spacing; }
+
+        /** Returns the maximum number of decimal places used by this Formatter. */
+        int getMaxDecimalPlaces() const { return maxDecimalPlaces; }
+
+        /** Returns the indent level of this Formatter. */
+        int getIndentLevel()      const { return indent; }
+
+        /** Returns the encoding of this Formatter. */
+        Encoding getEncoding()    const { return encoding; }
+
+    private:
+        Spacing spacing = Spacing::multiLine;
+        Encoding encoding = Encoding::utf8;
+        int maxDecimalPlaces = 15;
+        int indent = 0;
+    };
 
     //==============================================================================
     /** Returns a string which contains a JSON-formatted representation of the var object.
         If allOnOneLine is true, the result will be compacted into a single line of text
         with no carriage-returns. If false, it will be laid-out in a more human-readable format.
+        The maximumDecimalPlaces parameter determines the precision of floating point numbers
+        in scientific notation.
         @see writeToStream
     */
     static String toString (const var& objectToFormat,
-                            bool allOnOneLine = false);
+                            bool allOnOneLine = false,
+                            int maximumDecimalPlaces = 15);
+
+    /** Returns a string which contains a JSON-formatted representation of the var object, using
+        formatting described by the FormatOptions parameter.
+        @see writeToStream
+    */
+    static String toString (const var& objectToFormat,
+                            const FormatOptions& formatOptions);
 
     /** Parses a string that was created with the toString() method.
         This is slightly different to the parse() methods because they will reject primitive
@@ -112,11 +197,22 @@ public:
     /** Writes a JSON-formatted representation of the var object to the given stream.
         If allOnOneLine is true, the result will be compacted into a single line of text
         with no carriage-returns. If false, it will be laid-out in a more human-readable format.
+        The maximumDecimalPlaces parameter determines the precision of floating point numbers
+        in scientific notation.
         @see toString
     */
     static void writeToStream (OutputStream& output,
                                const var& objectToFormat,
-                               bool allOnOneLine = false);
+                               bool allOnOneLine = false,
+                               int maximumDecimalPlaces = 15);
+
+    /** Writes a JSON-formatted representation of the var object to the given stream, using
+        formatting described by the FormatOptions parameter.
+        @see toString
+    */
+    static void writeToStream (OutputStream& output,
+                               const var& objectToFormat,
+                               const FormatOptions& formatOptions);
 
     /** Returns a version of a string with any extended characters escaped. */
     static String escapeString (StringRef);
@@ -129,8 +225,7 @@ public:
 
 private:
     //==============================================================================
-    JSON() JUCE_DELETED_FUNCTION; // This class can't be instantiated - just use its static methods.
+    JSON() = delete; // This class can't be instantiated - just use its static methods.
 };
 
-
-#endif   // JUCE_JSON_H_INCLUDED
+} // namespace juce

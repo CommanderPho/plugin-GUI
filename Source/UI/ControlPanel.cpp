@@ -2,7 +2,7 @@
 ------------------------------------------------------------------
 
 This file is part of the Open Ephys GUI
-Copyright (C) 2014 Open Ephys
+Copyright (C) 2024 Open Ephys
 
 ------------------------------------------------------------------
 
@@ -22,207 +22,285 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "ControlPanel.h"
-#include "UIComponent.h"
-#include <stdio.h>
-#include <math.h>
 #include "../AccessClass.h"
-#include "../Processors/RecordNode/RecordEngine.h"
 #include "../Processors/PluginManager/PluginManager.h"
+#include "../Processors/RecordNode/RecordEngine.h"
+#include "FilenameConfigWindow.h"
+#include "UIComponent.h"
+#include <math.h>
+#include <stdio.h>
 
+#include "LookAndFeel/CustomLookAndFeel.h"
 
 const int SIZE_AUDIO_EDITOR_MAX_WIDTH = 500;
-//const int SIZE_AUDIO_EDITOR_MIN_WIDTH = 250;
 
-
-PlayButton::PlayButton()
-    : DrawableButton("PlayButton", DrawableButton::ImageFitted)
+NewDirectoryButton::NewDirectoryButton() : Button ("NewDirectory")
 {
+    XmlDocument xmlDoc (R"(
+        <svg  xmlns="http://www.w3.org/2000/svg"  width="24"  height="24"  viewBox="0 0 24 24"  fill="currentColor"  class="icon icon-tabler icons-tabler-filled icon-tabler-folder"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M9 3a1 1 0 0 1 .608 .206l.1 .087l2.706 2.707h6.586a3 3 0 0 1 2.995 2.824l.005 .176v8a3 3 0 0 1 -2.824 2.995l-.176 .005h-14a3 3 0 0 1 -2.995 -2.824l-.005 -.176v-11a3 3 0 0 1 2.824 -2.995l.176 -.005h4z" /></svg>)");
 
-    DrawablePath normal, over, down;
+    newDirectoryIcon = Drawable::createFromSVG (*xmlDoc.getDocumentElement().get());
 
-    Path p;
-    p.addTriangle(0.0f, 0.0f, 0.0f, 20.0f, 18.0f, 10.0f);
-    normal.setPath(p);
-    normal.setFill(Colours::lightgrey);
-    normal.setStrokeThickness(0.0f);
+    newDirectoryIcon->replaceColour (Colours::black, Colours::black);
 
-    over.setPath(p);
-    over.setFill(Colours::black);
-    over.setStrokeFill(Colours::black);
-    over.setStrokeThickness(5.0f);
-
-    down.setPath(p);
-    down.setFill(Colours::pink);
-    down.setStrokeFill(Colours::pink);
-    down.setStrokeThickness(5.0f);
-
-    setImages(&normal, &over, &over);
-    // setBackgroundColours(Colours::darkgrey, Colours::yellow);
-    setClickingTogglesState(true);
-    setTooltip("Start/stop acquisition");
-
-
+    setClickingTogglesState (true);
 }
 
-PlayButton::~PlayButton()
+void NewDirectoryButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
-}
+    Colour backgroundColour;
+    Colour iconColour;
 
-RecordButton::RecordButton()
-    : DrawableButton("RecordButton", DrawableButton::ImageFitted)
-{
-
-    DrawablePath normal, over, down;
-
-    Path p;
-    p.addEllipse(0.0,0.0,20.0,20.0);
-    normal.setPath(p);
-    normal.setFill(Colours::lightgrey);
-    normal.setStrokeThickness(0.0f);
-
-    over.setPath(p);
-    over.setFill(Colours::black);
-    over.setStrokeFill(Colours::black);
-    over.setStrokeThickness(5.0f);
-
-    setImages(&normal, &over, &over);
-    //setBackgroundColours(Colours::darkgrey, Colours::red);
-    setClickingTogglesState(true);
-    setTooltip("Start/stop writing to disk");
-}
-
-RecordButton::~RecordButton()
-{
-}
-
-
-CPUMeter::CPUMeter() : Label("CPU Meter","0.0"), cpu(0.0f), lastCpu(0.0f)
-{
-
-    font = Font("Small Text", 12, Font::plain);
-
-    // MemoryInputStream mis(BinaryData::silkscreenserialized, BinaryData::silkscreenserializedSize, false);
-    // Typeface::Ptr typeface = new CustomTypeface(mis);
-    // font = Font(typeface);
-    // font.setHeight(12);
-
-    setTooltip("CPU usage");
-}
-
-CPUMeter::~CPUMeter()
-{
-}
-
-void CPUMeter::updateCPU(float usage)
-{
-    lastCpu = cpu;
-    cpu = usage;
-}
-
-void CPUMeter::paint(Graphics& g)
-{
-    g.fillAll(Colours::grey);
-
-    g.setColour(Colours::yellow);
-    g.fillRect(0.0f,0.0f,getWidth()*cpu,float(getHeight()));
-
-    g.setColour(Colours::black);
-    g.drawRect(0,0,getWidth(),getHeight(),1);
-
-    g.setFont(font);
-    g.drawSingleLineText("CPU",65,12);
-
-}
-
-
-DiskSpaceMeter::DiskSpaceMeter()
-
-{
-
-    font = Font("Small Text", 12, Font::plain);
-
-    // MemoryInputStream mis(BinaryData::silkscreenserialized, BinaryData::silkscreenserializedSize, false);
-    // Typeface::Ptr typeface = new CustomTypeface(mis);
-    // font = Font(typeface);
-    // font.setHeight(12);
-
-    setTooltip("Disk space available");
-}
-
-
-DiskSpaceMeter::~DiskSpaceMeter()
-{
-}
-
-void DiskSpaceMeter::updateDiskSpace(float percent)
-{
-    diskFree = percent;
-}
-
-void DiskSpaceMeter::paint(Graphics& g)
-{
-
-    g.fillAll(Colours::grey);
-
-    g.setColour(Colours::lightgrey);
-    if (diskFree > 0)
-        g.fillRect(0.0f,0.0f,getWidth()*diskFree,float(getHeight()));
-
-    g.setColour(Colours::black);
-    g.drawRect(0,0,getWidth(),getHeight(),1);
-
-    g.setFont(font);
-    g.drawSingleLineText("DF",75,12);
-
-}
-
-Clock::Clock() : isRunning(false), isRecording(false)
-{
-
-    clockFont = Font("Default Light", 30, Font::plain);
-    clockFont.setHorizontalScale(0.95f);
-
-    // MemoryInputStream mis(BinaryData::cpmonolightserialized, BinaryData::cpmonolightserializedSize, false);
-    // Typeface::Ptr typeface = new CustomTypeface(mis);
-    // clockFont = Font(typeface);
-    // clockFont.setHeight(30);
-
-    totalTime = 0;
-    totalRecordTime = 0;
-
-}
-
-Clock::~Clock()
-{
-}
-
-
-void Clock::paint(Graphics& g)
-{
-    if (isRecording)
+    if (getToggleState())
     {
-        g.fillAll(Colour(255,0,0));
+        backgroundColour = findColour (ThemeColours::highlightedFill);
+        iconColour = Colours::black;
     }
     else
     {
-        g.fillAll(Colour(58,58,58));
+        backgroundColour = findColour (ThemeColours::widgetBackground);
+        iconColour = findColour (ThemeColours::defaultText);
     }
 
-    drawTime(g);
+    if (isMouseOver)
+    {
+        backgroundColour = backgroundColour.contrasting (0.1f);
+        iconColour = iconColour.contrasting (0.1f);
+    }
+
+    g.setColour (findColour (ThemeColours::outline));
+    g.fillRoundedRectangle (0, 0, getWidth(), getHeight(), 5);
+    g.setColour (backgroundColour);
+    g.fillRoundedRectangle (1, 1, getWidth() - 2, getHeight() - 2, 3);
+
+    g.setColour (Colours::black);
+    newDirectoryIcon->replaceColour (Colours::black, iconColour);
+    newDirectoryIcon->drawWithin (g, juce::Rectangle<float> (2, 2.5, 18, 18), RectanglePlacement::centred, 1.0f);
+    newDirectoryIcon->replaceColour (iconColour, Colours::black);
+    g.setColour (backgroundColour);
+    g.drawRect (10, 9, 2, 6);
+    g.drawRect (8, 11, 6, 2);
 }
 
-void Clock::drawTime(Graphics& g)
+ForceNewDirectoryButton::ForceNewDirectoryButton() : Button ("ForceNewDirectory")
 {
+    XmlDocument xmlDoc (R"(
+       <svg  xmlns="http://www.w3.org/2000/svg"  width="24"  height="24"  viewBox="0 0 24 24"  fill="currentColor"  class="icon icon-tabler icons-tabler-filled icon-tabler-lock"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M12 2a5 5 0 0 1 5 5v3a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3h-10a3 3 0 0 1 -3 -3v-6a3 3 0 0 1 3 -3v-3a5 5 0 0 1 5 -5m0 12a2 2 0 0 0 -1.995 1.85l-.005 .15a2 2 0 1 0 2 -2m0 -10a3 3 0 0 0 -3 3v3h6v-3a3 3 0 0 0 -3 -3" /></svg>)");
 
+    forceNewDirectoryIcon = Drawable::createFromSVG (*xmlDoc.getDocumentElement().get());
+
+    setClickingTogglesState (true);
+}
+
+void ForceNewDirectoryButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
+{
+    Colour buttonColour;
+
+    if (getToggleState())
+        buttonColour = findColour (ThemeColours::highlightedFill);
+    else
+        buttonColour = findColour (ThemeColours::controlPanelText);
+
+    if (isMouseOver)
+        buttonColour = buttonColour.brighter (0.2f);
+
+    forceNewDirectoryIcon->replaceColour (Colours::black, buttonColour);
+
+    forceNewDirectoryIcon->drawWithin (g, getLocalBounds().toFloat(), RectanglePlacement::centred, 1.0f);
+
+    forceNewDirectoryIcon->replaceColour (buttonColour, Colours::black);
+}
+
+FilenameEditorButton::FilenameEditorButton()
+    : TextButton ("Filename Editor")
+{
+    setTooltip ("Edit the recording filename");
+}
+
+PlayButton::PlayButton()
+    : DrawableButton ("Play Button", DrawableButton::ImageRaw)
+{
+    setColour (DrawableButton::backgroundColourId, Colours::darkgrey.withAlpha (0.0f));
+    setColour (DrawableButton::backgroundOnColourId, Colours::darkgrey.withAlpha (0.0f));
+    setClickingTogglesState (true);
+    setTooltip ("Start/stop acquisition");
+
+    updateImages (false);
+}
+
+void PlayButton::updateImages (bool acquisitionIsActive)
+{
+    DrawablePath normal, over, down;
+
+    Colour buttonColour = acquisitionIsActive ? Colours::yellow : findColour (ThemeColours::controlPanelText);
+
+    Path p;
+    p.addTriangle (0.0f, 0.0f, 0.0f, 20.0f, 18.0f, 10.0f);
+    p.applyTransform (AffineTransform::scale (0.8f));
+    p.applyTransform (AffineTransform::translation (2, 2));
+    normal.setPath (p);
+    normal.setFill (buttonColour);
+    normal.setStrokeThickness (0.0f);
+
+    over.setPath (p);
+    over.setFill (buttonColour);
+    over.setStrokeThickness (2.0f);
+    over.setStrokeFill (buttonColour);
+
+    down.setPath (p);
+    down.setFill (Colours::white);
+    down.setStrokeThickness (2.0f);
+    down.setStrokeFill (Colours::white);
+
+    setImages (&normal, &over, &down);
+}
+
+RecordButton::RecordButton()
+    : DrawableButton ("Record Button", DrawableButton::ImageRaw)
+{
+    setColour (DrawableButton::backgroundColourId, Colours::darkgrey.withAlpha (0.0f));
+    setColour (DrawableButton::backgroundOnColourId, Colours::darkgrey.withAlpha (0.0f));
+    setClickingTogglesState (true);
+    setTooltip ("Start/stop writing to disk");
+
+    updateImages (false);
+}
+
+void RecordButton::updateImages (bool recordingIsActive)
+{
+    DrawablePath normal, over, down;
+
+    Colour buttonColour = recordingIsActive ? Colours::yellow : findColour (ThemeColours::controlPanelText);
+
+    Path p;
+    p.addEllipse (0.0, 0.0, 20.0, 20.0);
+    p.applyTransform (AffineTransform::scale (0.8f));
+    p.applyTransform (AffineTransform::translation (2, 2));
+    normal.setPath (p);
+    normal.setFill (buttonColour);
+    normal.setStrokeThickness (0.0f);
+
+    over.setPath (p);
+    over.setFill (buttonColour);
+    over.setStrokeThickness (2.0f);
+    over.setStrokeFill (buttonColour);
+
+    down.setPath (p);
+    down.setFill (Colours::white);
+    down.setStrokeThickness (2.0f);
+    down.setStrokeFill (Colours::white);
+
+    setImages (&normal, &over, &down);
+}
+
+CPUMeter::CPUMeter() : Component ("CPU Meter"),
+                       cpu (0.0f)
+{
+    font = FontOptions ("Silkscreen", "Regular", 14);
+
+    setTooltip ("CPU usage");
+}
+
+void CPUMeter::updateCPU (float usage)
+{
+    cpu = usage;
+
+    repaint();
+}
+
+void CPUMeter::paint (Graphics& g)
+{
+    g.fillAll (findColour (ThemeColours::defaultFill));
+
+    g.setColour (Colours::yellow);
+    g.fillRect (0.0f, 0.0f, getWidth() * cpu, float (getHeight()));
+
+    g.setColour (findColour (ThemeColours::outline));
+    g.drawRect (0, 0, getWidth(), getHeight(), 1);
+
+    g.setColour (findColour (ThemeColours::defaultText));
+    g.setFont (font);
+    g.drawSingleLineText ("CPU", 65, 12);
+}
+
+void CPUMeter::mouseUp (const MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown())
+    {
+        AccessClass::getUIComponent()->showBubbleMessage (this,
+                                                          "Displays the fraction of available time that the"
+                                                          " signal chain takes to complete one processing cycle");
+    }
+}
+
+DiskSpaceMeter::DiskSpaceMeter() : Component ("Disk Space Meter"),
+                                   diskFree (0.0f)
+
+{
+    font = FontOptions ("Silkscreen", "Regular", 14);
+
+    setTooltip ("Disk space available");
+}
+
+void DiskSpaceMeter::updateDiskSpace (float percent)
+{
+    diskFree = percent;
+
+    repaint();
+}
+
+void DiskSpaceMeter::paint (Graphics& g)
+{
+    g.fillAll (findColour (ThemeColours::defaultFill));
+
+    g.setColour (findColour (ThemeColours::widgetBackground));
+    if (diskFree > 0)
+    {
+        if (diskFree > 1.0)
+            diskFree = 1.0;
+        g.fillRect (0.0f, 0.0f, getWidth() * diskFree, float (getHeight()));
+    }
+
+    g.setColour (findColour (ThemeColours::outline));
+    g.drawRect (0, 0, getWidth(), getHeight(), 1);
+
+    g.setColour (findColour (ThemeColours::defaultText));
+    g.setFont (font);
+    g.drawSingleLineText ("DF", 75, 12);
+}
+
+void DiskSpaceMeter::mouseUp (const MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown())
+    {
+        AccessClass::getUIComponent()->showBubbleMessage (this,
+                                                          "Displays the fraction of available disk space"
+                                                          " used by the default recording directory");
+    }
+}
+
+Clock::Clock()
+{
+    clockFont = FontOptions ("CP Mono", "Light", 30.0f);
+}
+
+void Clock::paint (Graphics& g)
+{
+    drawTime (g);
+}
+
+void Clock::drawTime (Graphics& g)
+{
     if (isRunning)
     {
         int64 now = Time::currentTimeMillis();
         int64 diff = now - lastTime;
         totalTime += diff;
+        latestAcquisitionTime += diff;
 
         if (isRecording)
         {
-            totalRecordTime += diff;
+            totalRecordingTime += diff;
         }
 
         lastTime = Time::currentTimeMillis();
@@ -230,56 +308,97 @@ void Clock::drawTime(Graphics& g)
 
     int m;
     int s;
+    int h;
 
-    if (isRecording)
+    int64 timeToDraw;
+
+    if (referenceTime == ACQUISITION_START)
     {
-        g.setColour(Colours::black);
-        m = floor(totalRecordTime/60000.0);
-        s = floor((totalRecordTime - m*60000.0)/1000.0);
-
+        timeToDraw = latestAcquisitionTime;
     }
     else
     {
-
-        if (isRunning)
-            g.setColour(Colours::yellow);
+        if (isRecording)
+            timeToDraw = totalRecordingTime;
         else
-            g.setColour(Colours::white);
+            timeToDraw = totalTime;
+    }
 
-        m = floor(totalTime/60000.0);
-        s = floor((totalTime - m*60000.0)/1000.0);
+    h = floor (timeToDraw / 3600000.0f);
+    m = floor (timeToDraw / 60000.0);
+    s = floor ((timeToDraw - m * 60000.0) / 1000.0);
+
+    if (isRecording)
+    {
+        g.setColour (Colours::black);
+    }
+    else
+    {
+        if (isRunning)
+            g.setColour (findColour (ThemeColours::controlPanelText));
+        else
+            g.setColour (findColour (ThemeColours::controlPanelText).withAlpha (0.8f));
     }
 
     String timeString = "";
 
-    timeString += m;
-    timeString += " min ";
-    timeString += s;
-    timeString += " s";
+    if (mode == DEFAULT)
+    {
+        timeString += m;
+        timeString += " min ";
+        timeString += s;
+        timeString += " s";
+    }
+    else
+    {
+        if (h < 10)
+            timeString += "0";
+        timeString += h;
+        timeString += ":";
 
-    g.setFont(clockFont);
-    //g.setFont(30);
-    g.drawText(timeString, 0, 0, getWidth(), getHeight(), Justification::left, false);
+        int minutes = m - h * 60;
 
+        if (minutes < 10)
+            timeString += "0";
+        timeString += minutes;
+        timeString += ":";
+
+        if (s < 10)
+            timeString += "0";
+        timeString += s;
+    }
+
+    g.setFont (clockFont);
+    g.drawText (timeString, 0, 0, getWidth(), getHeight(), Justification::centred, false);
 }
 
 void Clock::start()
 {
-    if (!isRunning)
+    if (! isRunning)
     {
         isRunning = true;
         lastTime = Time::currentTimeMillis();
     }
 }
 
-void Clock::resetRecordTime()
+void Clock::resetAcquisitionTime()
 {
-    totalRecordTime = 0;
+    latestAcquisitionTime = 0;
+}
+
+void Clock::resetRecordingTime()
+{
+    totalRecordingTime = 0;
+}
+
+int64 Clock::getRecordingTime() const
+{
+    return totalRecordingTime;
 }
 
 void Clock::startRecording()
 {
-    if (!isRecording)
+    if (! isRecording)
     {
         isRecording = true;
         start();
@@ -301,265 +420,355 @@ void Clock::stopRecording()
     {
         isRecording = false;
     }
-
 }
 
-
-ControlPanelButton::ControlPanelButton(ControlPanel* cp_) : cp(cp_)
+void Clock::setMode (Mode m)
 {
-    open = false;
+    mode = m;
 
-    setTooltip("Show/hide recording options");
-}
-
-ControlPanelButton::~ControlPanelButton()
-{
-
-}
-
-void ControlPanelButton::paint(Graphics& g)
-{
-    //g.fillAll(Colour(58,58,58));
-
-    g.setColour(Colours::white);
-
-    Path p;
-
-    float h = getHeight();
-    float w = getWidth();
-
-    if (open)
-    {
-        p.addTriangle(0.5f*w, 0.8f*h,
-                      0.2f*w, 0.2f*h,
-                      0.8f*w, 0.2f*h);
-    }
-    else
-    {
-        p.addTriangle(0.8f*w, 0.8f*h,
-                      0.2f*w, 0.5f*h,
-                      0.8f*w, 0.2f*h);
-    }
-
-    PathStrokeType pst = PathStrokeType(1.0f, PathStrokeType::curved, PathStrokeType::rounded);
-
-    g.strokePath(p, pst);
-
-}
-
-
-void ControlPanelButton::mouseDown(const MouseEvent& e)
-{
-    open = !open;
-    cp->openState(open);
-    repaint();
-
-}
-
-void ControlPanelButton::toggleState()
-{
-    open = !open;
     repaint();
 }
 
-void ControlPanelButton::setState(bool b)
+void Clock::setReferenceTime (ReferenceTime t)
 {
-    open = b;
+    referenceTime = t;
+
     repaint();
 }
 
-
-
-
-ControlPanel::ControlPanel(ProcessorGraph* graph_, AudioComponent* audio_)
-    : graph(graph_), audio(audio_), initialize(true), open(false), lastEngineIndex(-1)
+void Clock::mouseDown (const MouseEvent& e)
 {
-
-    if (1)
+    if (e.mods.isRightButtonDown())
     {
+        PopupMenu m;
+        m.setLookAndFeel (&getLookAndFeel());
 
-        font = Font("Paragraph", 13, Font::plain);
+        m.addItem (1, "Display mode", false);
+        m.addItem (2, "Default", true, mode == DEFAULT);
+        m.addItem (3, "HH:MM:SS", true, mode == HHMMSS);
+        m.addSeparator();
+        m.addItem (4, "Reference time", false);
+        m.addItem (5, "Cumulative", true, referenceTime == CUMULATIVE);
+        m.addItem (6, "Acquisition start", true, referenceTime == ACQUISITION_START);
 
-        // MemoryInputStream mis(BinaryData::misoserialized, BinaryData::misoserializedSize, false);
-        // Typeface::Ptr typeface = new CustomTypeface(mis);
-        // font = Font(typeface);
-        // font.setHeight(15);
+        int result = m.showMenu (PopupMenu::Options {}.withStandardItemHeight (20));
+
+        if (result == 2)
+        {
+            setMode (DEFAULT);
+        }
+        else if (result == 3)
+        {
+            setMode (HHMMSS);
+        }
+        else if (result == 5)
+        {
+            setReferenceTime (CUMULATIVE);
+        }
+        else if (result == 6)
+        {
+            setReferenceTime (ACQUISITION_START);
+        }
     }
+}
 
-    audioEditor = (AudioEditor*) graph->getAudioNode()->createEditor();
-    addAndMakeVisible(audioEditor);
+ControlPanel::ControlPanel (ProcessorGraph* graph_, AudioComponent* audio_, bool isConsoleApp_)
+    : graph (graph_),
+      audio (audio_),
+      isConsoleApp (isConsoleApp_)
+{
+    AccessClass::setControlPanel (this);
 
-    playButton = new PlayButton();
-    playButton->addListener(this);
-    addAndMakeVisible(playButton);
+    recordButton = std::make_unique<RecordButton>();
+    recordButton->addListener (this);
 
-    recordButton = new RecordButton();
-    recordButton->addListener(this);
-    addAndMakeVisible(recordButton);
-
-    masterClock = new Clock();
-    addAndMakeVisible(masterClock);
-
-    cpuMeter = new CPUMeter();
-    addAndMakeVisible(cpuMeter);
-
-    diskMeter = new DiskSpaceMeter();
-    addAndMakeVisible(diskMeter);
-
-    cpb = new ControlPanelButton(this);
-    addAndMakeVisible(cpb);
-
-    recordSelector = new ComboBox();
-    recordSelector->addListener(this);
-    
-    addChildComponent(recordSelector);
-
-    recordOptionsButton = new UtilityButton("R",Font("Small Text", 15, Font::plain));
-    recordOptionsButton->setEnabledState(true);
-    recordOptionsButton->addListener(this);
-    recordOptionsButton->setTooltip("Configure options for selected record engine");
-    addChildComponent(recordOptionsButton);
-
-    newDirectoryButton = new UtilityButton("+", Font("Small Text", 15, Font::plain));
-    newDirectoryButton->setEnabledState(false);
-    newDirectoryButton->addListener(this);
-    newDirectoryButton->setTooltip("Start a new data directory");
-    addChildComponent(newDirectoryButton);
-
+    playButton = std::make_unique<PlayButton>();
+    playButton->addListener (this);
 
     const File dataDirectory = CoreServices::getDefaultUserSaveDirectory();
 
-    filenameComponent = new FilenameComponent("folder selector",
-                                              dataDirectory.getFullPathName(),
-                                              true,
-                                              true,
-                                              true,
-                                              "*",
-                                              "",
-                                              "");
-    addChildComponent(filenameComponent);
+    filenameComponent = std::make_unique<FilenameComponent> ("folder selector",
+                                                             dataDirectory.getFullPathName(),
+                                                             true,
+                                                             true,
+                                                             true,
+                                                             "*",
+                                                             "",
+                                                             "");
+    filenameComponent->addListener (this);
+    addChildComponent (filenameComponent.get());
 
-    prependText = new Label("Prepend","");
-    prependText->setEditable(true);
-    prependText->addListener(this);
-    prependText->setColour(Label::backgroundColourId, Colours::lightgrey);
-    prependText->setTooltip("Prepend to name of data directory");
+    filenameFields.add (std::make_shared<FilenameFieldComponent> (
+        FilenameFieldComponent::Type::PREPEND, FilenameFieldComponent::State::NONE, ""));
+    filenameFields.add (std::make_shared<FilenameFieldComponent> (
+        FilenameFieldComponent::Type::MAIN, FilenameFieldComponent::State::AUTO, "MM-DD-YYYY_HH-MM-SS"));
+    filenameFields.add (std::make_shared<FilenameFieldComponent> (
+        FilenameFieldComponent::Type::APPEND, FilenameFieldComponent::State::NONE, ""));
 
-    addChildComponent(prependText);
+    filenameText = std::make_unique<FilenameEditorButton>();
+    generateFilenameFromFields (true);
+    filenameText->addListener (this);
 
-    dateText = new Label("Date","YYYY-MM-DD_HH-MM-SS");
-    dateText->setColour(Label::backgroundColourId, Colours::lightgrey);
-    dateText->setColour(Label::textColourId, Colours::grey);
-    addChildComponent(dateText);
+    recordSelector = std::make_unique<ComboBox> ("Control Panel Record Engine Selector");
+    recordSelector->addListener (this);
+    addChildComponent (recordSelector.get());
 
-    appendText = new Label("Append","");
-    appendText->setEditable(true);
-    appendText->addListener(this);
-    appendText->setColour(Label::backgroundColourId, Colours::lightgrey);
-    addChildComponent(appendText);
-    appendText->setTooltip("Append to name of data directory");
+    recordOptionsButton = std::make_unique<UtilityButton> ("R");
+    recordOptionsButton->setEnabledState (true);
+    recordOptionsButton->addListener (this);
+    recordOptionsButton->setTooltip ("Configure options for selected record engine");
+    addChildComponent (recordOptionsButton.get());
 
-    //diskMeter->updateDiskSpace(graph->getRecordNode()->getFreeSpace());
-    //diskMeter->repaint();
-    //refreshMeters();
-    startTimer(10);
+    newDirectoryButton = std::make_unique<NewDirectoryButton>();
+    newDirectoryButton->setEnabled (false);
+    newDirectoryButton->addListener (this);
+    newDirectoryButton->setTooltip ("Start a new data directory for next recording");
+    newDirectoryButton->setToggleState (newDirectoryNeeded, sendNotification);
+    newDirectoryButton->setClickingTogglesState (true);
+    addChildComponent (newDirectoryButton.get());
 
-    setWantsKeyboardFocus(true);
+    forceNewDirectoryButton = std::make_unique<ForceNewDirectoryButton>();
+    forceNewDirectoryButton->setEnabled (true);
+    forceNewDirectoryButton->addListener (this);
+    forceNewDirectoryButton->setTooltip ("Force a new data directory for each recording");
+    addChildComponent (forceNewDirectoryButton.get());
 
-    backgroundColour = Colour(58,58,58);
+    clock = std::make_unique<Clock>();
+    cpuMeter = std::make_unique<CPUMeter>();
+    diskMeter = std::make_unique<DiskSpaceMeter>();
+    showHideRecordingOptionsButton = std::make_unique<CustomArrowButton>();
+    showHideRecordingOptionsButton->addListener (this);
+    showHideRecordingOptionsButton->setTooltip ("Show/hide recording options");
+    filenameConfigWindow = std::make_unique<FilenameConfigWindow> (filenameFields);
 
+    if (! isConsoleApp)
+    {
+        audioEditor = (AudioEditor*) graph->getAudioNode()->createEditor();
+        addAndMakeVisible (audioEditor);
+
+        addAndMakeVisible (playButton.get());
+        addAndMakeVisible (recordButton.get());
+        addAndMakeVisible (clock.get());
+        addAndMakeVisible (cpuMeter.get());
+        addAndMakeVisible (diskMeter.get());
+        addAndMakeVisible (showHideRecordingOptionsButton.get());
+        addAndMakeVisible (filenameText.get());
+
+        refreshMeters();
+
+        startTimer (60000); // update disk space every minute
+
+        setWantsKeyboardFocus (true);
+    }
 }
 
 ControlPanel::~ControlPanel()
 {
-
 }
 
-void ControlPanel::setRecordState(bool t)
+void ControlPanel::setRecordingState (bool t, bool force)
 {
+    forceRecording = force;
 
-    //MessageManager* mm = MessageManager::getInstance();
-
-    recordButton->setToggleState(t, sendNotification);
-
+    recordButton->setToggleState (t, sendNotification);
 }
 
 bool ControlPanel::getRecordingState()
 {
-	return recordButton->getToggleState();
-
+    return recordButton->getToggleState();
 }
 
-void ControlPanel::setRecordingDirectory(String path)
+int64 ControlPanel::getRecordingTime() const
 {
-    File newFile(path);
-    filenameComponent->setCurrentFile(newFile, true, sendNotificationSync);
-
-    for (auto* node : graph->getRecordNodes())
-    {
-        node->newDirectoryNeeded = true;
-    }
-    masterClock->resetRecordTime();
+    return clock->getRecordingTime();
 }
 
-File ControlPanel::getRecordingDirectory()
+void ControlPanel::setRecordingParentDirectory (String path)
+{
+    if (getRecordingState())
+    {
+        LOGE ("Cannot change recording parent directory while recording is active. "
+              "Please stop recording before changing the directory.");
+        return;
+    }
+
+    File newFile (path);
+    filenameComponent->setCurrentFile (newFile, true, sendNotificationSync);
+
+    for (auto recNode : AccessClass::getProcessorGraph()->getRecordNodes())
+    {
+        recNode->setDefaultRecordingDirectory (newFile);
+    }
+}
+
+File ControlPanel::getRecordingParentDirectory()
 {
     return filenameComponent->getCurrentFile();
 }
 
 bool ControlPanel::getAcquisitionState()
 {
-	return playButton->getToggleState();
+    return playButton->getToggleState();
 }
 
-void ControlPanel::setAcquisitionState(bool state)
+void ControlPanel::setAcquisitionState (bool state)
 {
-	playButton->setToggleState(state, sendNotification);
+    playButton->setToggleState (state, sendNotification);
 }
 
-
-void ControlPanel::updateChildComponents()
+void ControlPanel::startAcquisition (bool recordingShouldAlsoStart)
 {
-    /*
-    filenameComponent->addListener(AccessClass::getProcessorGraph()->getRecordNode());
-    AccessClass::getProcessorGraph()->getRecordNode()->filenameComponentChanged(filenameComponent);
-    */
-	updateRecordEngineList();
+    if (! audio->checkForDevice())
+    {
+        playButton->setToggleState (false, dontSendNotification);
+        recordButton->setToggleState (false, dontSendNotification);
 
+        String errorMsg = "No output device found. Unable to start acquisition.";
+        LOGE (errorMsg);
+
+        if (! isConsoleApp)
+        {
+            errorMsg += "\n\nAn active audio output device is required to process data. "
+                        "Try changing the audio device type in the audio configuration window (click on the \"Latency\" button in the Control Panel) "
+                        "and ensure there is an output device selected.";
+
+            AlertWindow::showMessageBox (AlertWindow::WarningIcon,
+                                         "Acquisition Error",
+                                         errorMsg);
+        }
+
+        return;
+    }
+
+    if (audio->getSampleRate() < 44100)
+    {
+        playButton->setToggleState (false, dontSendNotification);
+        recordButton->setToggleState (false, dontSendNotification);
+
+        String errorMsg = "Sample rate too low. Unable to start acquisition.";
+        LOGE (errorMsg);
+
+        if (! isConsoleApp)
+        {
+            errorMsg += "\n\nThe sample rate must be at least 44.1 kHz to process data. "
+                        "Try changing the sample rate in the audio configuration window (click on the \"Latency\" button in the Control Panel) "
+                        "to a value of 44.1 kHz or higher. If no such option is available, try changing the output device type.";
+
+            AlertWindow::showMessageBox (AlertWindow::WarningIcon,
+                                         "Acquisition Error",
+                                         errorMsg);
+        }
+
+        return;
+    }
+
+    if (! isConsoleApp && audioEditor->isAudioConfigurationWindowVisible())
+    {
+        audioEditor->disable();
+        audioEditor->enable();
+    }
+
+    if (graph->isReady()) // check that all processors are enabled
+    {
+        graph->updateConnections();
+
+        LOGC ("Starting acquisition");
+
+        graph->startAcquisition(); // inform processors that acquisition will start
+
+        if (recordingShouldAlsoStart)
+        {
+            startRecording();
+            playButton->setToggleState (true, dontSendNotification);
+        }
+
+        if (! isConsoleApp)
+        {
+            playButton->updateImages (true);
+
+            audioEditor->disable();
+
+            clock->start(); // starts the clock
+
+            stopTimer();
+            startTimer (250); // refresh every 250 ms
+
+            recordSelector->setEnabled (false); // why is this outside the "if" statement?
+            recordOptionsButton->setEnabled (false);
+        }
+
+        clock->resetAcquisitionTime();
+        audio->beginCallbacks(); // starts acquisition callbacks
+    }
+}
+
+void ControlPanel::stopAcquisition()
+{
+    if (recordButton->getToggleState())
+    {
+        stopRecording();
+    }
+
+    graph->stopAcquisition();
+
+    LOGC ("Stopping acquisition");
+
+    audio->endCallbacks();
+
+    if (! isConsoleApp)
+    {
+        playButton->updateImages (false);
+
+        refreshMeters();
+
+        clock->stop();
+        audioEditor->enable();
+
+        stopTimer();
+        startTimer (60000); // back to refresh every minute
+
+        recordSelector->setEnabled (true);
+        recordOptionsButton->setEnabled (true);
+    }
 }
 
 void ControlPanel::updateRecordEngineList()
 {
+    int selectedEngine = recordSelector->getSelectedId();
+    recordSelector->clear (dontSendNotification);
+    recordEngines.clear();
+    int id = 1;
 
+    LOGD ("Built-in Record Engine count: ", RecordEngineManager::getNumOfBuiltInEngines());
 
-	int selectedEngine = recordSelector->getSelectedId();
-	recordSelector->clear(dontSendNotification);
-	recordEngines.clear();
-	int id = 1;
+    for (int i = 0; i < RecordEngineManager::getNumOfBuiltInEngines(); i++)
+    {
+        RecordEngineManager* rem = RecordEngineManager::createBuiltInEngineManager (i);
+        recordSelector->addItem (rem->getName(), id++);
+        LOGD ("Adding Record Engine: ", rem->getName());
+        recordEngines.add (rem);
+    }
+    LOGD ("Plugin Record Engine count: ", AccessClass::getPluginManager()->getNumRecordEngines());
+    for (int i = 0; i < AccessClass::getPluginManager()->getNumRecordEngines(); i++)
+    {
+        Plugin::RecordEngineInfo info;
+        info = AccessClass::getPluginManager()->getRecordEngineInfo (i);
+        recordSelector->addItem (info.name, id++);
+        LOGD ("Adding Record Engine: ", info.name);
+        recordEngines.add (info.creator());
+    }
 
-    LOGD("Num built in engines: ", RecordEngineManager::getNumOfBuiltInEngines());
-	for (int i = 0; i < RecordEngineManager::getNumOfBuiltInEngines(); i++)
-	{
-		RecordEngineManager* rem = RecordEngineManager::createBuiltInEngineManager(i);
-		recordSelector->addItem(rem->getName(), id++);
-        LOGD("Adding engine: ", rem->getName());
-		recordEngines.add(rem);
-	}
-    LOGD("Num plugin engines: ", AccessClass::getPluginManager()->getNumRecordEngines());
-	for (int i = 0; i < AccessClass::getPluginManager()->getNumRecordEngines(); i++)
-	{
-		Plugin::RecordEngineInfo info;
-		info = AccessClass::getPluginManager()->getRecordEngineInfo(i);
-		recordSelector->addItem(info.name, id++);
-        LOGD("Adding engine: ", info.name);
-		recordEngines.add(info.creator());
-	}
+    if (selectedEngine < 1)
+    {
+        setSelectedRecordEngine (0);
+        recordSelector->setSelectedId (1, dontSendNotification);
+    }
 
-	if (selectedEngine < 1)
-		recordSelector->setSelectedId(1, sendNotification);
-	else
-		recordSelector->setSelectedId(selectedEngine, sendNotification);
-    
+    else
+    {
+        setSelectedRecordEngine (selectedEngine - 1);
+        recordSelector->setSelectedId (selectedEngine, dontSendNotification);
+    }
 }
 
 std::vector<RecordEngineManager*> ControlPanel::getAvailableRecordEngines()
@@ -568,7 +777,7 @@ std::vector<RecordEngineManager*> ControlPanel::getAvailableRecordEngines()
 
     for (auto engine : recordEngines)
     {
-        engines.push_back(engine);
+        engines.push_back (engine);
     }
 
     return engines;
@@ -576,81 +785,84 @@ std::vector<RecordEngineManager*> ControlPanel::getAvailableRecordEngines()
 
 String ControlPanel::getSelectedRecordEngineId()
 {
-	return recordEngines[recordSelector->getSelectedId() - 1]->getID();
+    return recordEngines[recordSelector->getSelectedId() - 1]->getID();
 }
 
-bool ControlPanel::setSelectedRecordEngineId(String id)
+bool ControlPanel::setSelectedRecordEngineId (String id)
 {
-	if (getAcquisitionState())
-	{
-		return false;
-	}
+    if (getAcquisitionState())
+    {
+        return false;
+    }
 
-	int nEngines = recordEngines.size();
-	for (int i = 0; i < nEngines; ++i)
-	{
-		if (recordEngines[i]->getID() == id)
-		{
-			recordSelector->setSelectedId(i + 1, sendNotificationSync);
-			return true;
-		}
-	}
-	return false;
+    int nEngines = recordEngines.size();
+    for (int i = 0; i < nEngines; ++i)
+    {
+        if (recordEngines[i]->getID() == id)
+        {
+            recordSelector->setSelectedId (i + 1, sendNotificationSync);
+            return true;
+        }
+    }
+    return false;
 }
 
 void ControlPanel::createPaths()
 {
-    /*  int w = getWidth() - 325;
-    if (w > 150)
-    w = 150;*/
-
     int w = getWidth() - 435;
     if (w > 22)
         w = 22;
 
-    int h1 = getHeight()-32;
+    int h1 = getHeight() - 32;
     int h2 = getHeight();
     int indent = 5;
 
     p1.clear();
-    p1.startNewSubPath(0, h1);
-    p1.lineTo(w, h1);
-    p1.lineTo(w + indent, h1 + indent);
-    p1.lineTo(w + indent, h2 - indent);
-    p1.lineTo(w + indent*2, h2);
-    p1.lineTo(0, h2);
+    p1.startNewSubPath (0, h1);
+    p1.lineTo (w, h1);
+    p1.lineTo (w + indent, h1 + indent);
+    p1.lineTo (w + indent, h2 - indent);
+    p1.lineTo (w + indent * 2, h2);
+    p1.lineTo (0, h2);
     p1.closeSubPath();
 
     p2.clear();
-    p2.startNewSubPath(getWidth(), h2-indent);
-    p2.lineTo(getWidth(), h2);
-    p2.lineTo(getWidth()-indent, h2);
+    p2.startNewSubPath (getWidth(), h2 - indent);
+    p2.lineTo (getWidth(), h2);
+    p2.lineTo (getWidth() - indent, h2);
     p2.closeSubPath();
-
 }
 
-void ControlPanel::paint(Graphics& g)
+void ControlPanel::paint (Graphics& g)
 {
-    g.setColour (backgroundColour);
+    if (! getRecordingState())
+        g.setColour (findColour (ThemeColours::controlPanelBackground));
+    else
+        g.setColour (Colour (255, 0, 0));
+
     g.fillRect (0, 0, getWidth(), getHeight());
 
     if (open)
     {
-        createPaths();
-        g.setColour(Colours::black);
-        g.fillPath(p1);
-        g.fillPath(p2);
+        g.setColour (findColour (ThemeColours::windowBackground));
+        g.fillPath (p1);
+        g.fillPath (p2);
+
+        // Fill record engine selector background area with control panel background colour
+        g.setColour (findColour (ThemeColours::controlPanelBackground));
+        g.fillRoundedRectangle (recordSelector->getBounds().toFloat(), 3.0f);
+        g.fillRoundedRectangle (filenameComponent->getBounds().toFloat(), 3.0f);
     }
 }
 
 void ControlPanel::resized()
 {
     const int w = getWidth();
-    const int h = 32; //getHeight();
+    const int h = 32;
 
     // We have 3 possible layout schemes:
     // when there are 1, 2 or 3 rows within which our elements are placed.
-    const int twoRowsWidth   = 750;
+    const int twoRowsWidth = 750;
     const int threeRowsWidth = 570;
     int offset1 = twoRowsWidth - getWidth();
     if (offset1 > h)
@@ -661,26 +873,25 @@ void ControlPanel::resized()
         offset2 = h;
 
     const int currentNumRows = (w < twoRowsWidth && w >= threeRowsWidth - 23)
-                                ? 2
-                                : (w < threeRowsWidth - 23)
-                                    ? 3 : 1;
+                                   ? 2
+                               : (w < threeRowsWidth - 23)
+                                   ? 3
+                                   : 1;
 
     // Set positions for CPU and Disk meter components
     // ====================================================================
-    int meterComponentsY            = h / 4;
-    int meterComponentsWidth        = h * 3;
+    int meterComponentsY = h / 4;
+    int meterComponentsWidth = h * 3;
     const int meterComponentsHeight = h / 2;
     const int meterComponentsMargin = 8;
     switch (currentNumRows)
     {
         case 2:
             meterComponentsY += offset1;
-            //meterComponentsWidth = w / 2 - meterComponentsMargin * 2 - 12;
             break;
 
         case 3:
             meterComponentsY += offset1 + offset2;
-            //meterComponentsWidth = w / 2 - meterComponentsMargin * 2 - 12;
             break;
 
         default:
@@ -688,38 +899,37 @@ void ControlPanel::resized()
     }
 
     juce::Rectangle<int> meterBounds (meterComponentsMargin, meterComponentsY, meterComponentsWidth, meterComponentsHeight);
-    cpuMeter->setBounds  (meterBounds);
+    cpuMeter->setBounds (meterBounds);
     diskMeter->setBounds (meterBounds.translated (meterComponentsWidth + meterComponentsMargin, 0));
     // ====================================================================
 
     // Set positions for controls and clock
     // ====================================================================
-    const int controlButtonWidth    = h - 5;
-    const int controlButtonHeight   = h - 10;
-    const int masterClockWidth      = h * 6 - 10;
-    const int controlsMargin        = 10;
-    const int totalControlsWidth = controlButtonWidth * 2 + controlsMargin + masterClockWidth;
+    const int controlButtonWidth = 22;
+    const int controlButtonHeight = 22;
+    const int clockWidth = 195;
+    const int controlsMargin = 10;
+    const int totalControlsWidth = controlButtonWidth * 2 + controlsMargin + clockWidth;
     if (currentNumRows != 3)
     {
-        playButton->setBounds   (w - h * 8, 5, controlButtonWidth, controlButtonHeight);
-        recordButton->setBounds (w - h * 7, 5, controlButtonWidth, controlButtonHeight);
-        masterClock->setBounds  (w - masterClockWidth, 0, masterClockWidth,  h);
+        playButton->setBounds (w - clockWidth - 2 * (controlButtonHeight + controlsMargin) - 22, 5, controlButtonWidth, controlButtonHeight);
+        recordButton->setBounds (w - clockWidth - controlButtonHeight - controlsMargin - 22, 5, controlButtonWidth, controlButtonHeight);
+        clock->setBounds (w - clockWidth - 32, 0, clockWidth, h);
     }
     else
     {
         const int startX = (w - totalControlsWidth) / 2;
-        playButton->setBounds   (startX,     5, controlButtonWidth, controlButtonHeight);
+        playButton->setBounds (startX, 5, controlButtonWidth, controlButtonHeight);
         recordButton->setBounds (startX + h, 5, controlButtonWidth, controlButtonHeight);
-        masterClock->setBounds  (startX + h * 2 + controlsMargin * 2, 0, masterClockWidth, h);
+        clock->setBounds (startX + h * 2 + controlsMargin * 2, 0, clockWidth, h);
     }
     // ====================================================================
-
 
     if (audioEditor) //if (audioEditor)
     {
         const bool isThereElementOnLeft = diskMeter->getBounds().getY() <= h;
         const bool isSecondRowAvailable = diskMeter->getBounds().getY() >= 2 * h;
-        const int leftElementWidth  = diskMeter->getBounds().getRight();
+        const int leftElementWidth = diskMeter->getBounds().getRight();
         const int rightElementWidth = w - playButton->getBounds().getX();
 
         int maxAvailableWidthForEditor = w;
@@ -730,25 +940,24 @@ void ControlPanel::resized()
 
         const bool isEnoughSpaceForFullSize = maxAvailableWidthForEditor >= SIZE_AUDIO_EDITOR_MAX_WIDTH;
 
-        const int rowIndex    = (isSecondRowAvailable) ? 1 : 0;
+        const int rowIndex = (isSecondRowAvailable) ? 1 : 0;
         const int editorWidth = isEnoughSpaceForFullSize
-                                 ? SIZE_AUDIO_EDITOR_MAX_WIDTH
-                                 : maxAvailableWidthForEditor * 0.95;
-        const int editorX     = (rowIndex != 0)
-                                    ? (w - editorWidth) / 2
-                                    : isThereElementOnLeft
-                                        ? leftElementWidth + (maxAvailableWidthForEditor - editorWidth) / 2
-                                        : (maxAvailableWidthForEditor - editorWidth) / 2;
-        const int editorY     = (rowIndex == 0 ) ? 0 : offset1;
+                                    ? SIZE_AUDIO_EDITOR_MAX_WIDTH
+                                    : maxAvailableWidthForEditor * 0.95;
+        const int editorX = (rowIndex != 0)
+                                ? (w - editorWidth) / 2
+                            : isThereElementOnLeft
+                                ? leftElementWidth + (maxAvailableWidthForEditor - editorWidth) / 2
+                                : (maxAvailableWidthForEditor - editorWidth) / 2;
+        const int editorY = (rowIndex == 0) ? 0 : offset1;
 
         audioEditor->setBounds (editorX, editorY, editorWidth, h);
     }
 
-
     if (open)
-        cpb->setBounds (w - 28, getHeight() - 5 - h * 2 + 10, h - 10, h - 10);
+        showHideRecordingOptionsButton->setBounds (w - 28, getHeight() - 5 - h * 2 + 10, h - 10, h - 10);
     else
-        cpb->setBounds (w - 28, getHeight() - 5 - h + 10, h - 10, h - 10);
+        showHideRecordingOptionsButton->setBounds (w - 28, getHeight() - 5 - h + 10, h - 10, h - 10);
 
     createPaths();
 
@@ -756,192 +965,277 @@ void ControlPanel::resized()
     {
         int topBound = getHeight() - h + 10 - 5;
 
-        recordSelector->setBounds ( (w - 435) > 40 ? 35 : w - 450, topBound, 100, h - 10);
+        /* Record engine selector */
+        recordSelector->setBounds ((w - 435) > 40 ? 35 : w - 450, topBound, 125, h - 10);
         recordSelector->setVisible (true);
 
-        recordOptionsButton->setBounds ( (w - 435) > 40 ? 140 : w - 350, topBound, h - 10, h - 10);
-        recordOptionsButton->setVisible (true);
-
-        filenameComponent->setBounds (165, topBound, w - 500, h - 10);
+        /* Shows the default root recording directory for new RecordNodes */
+        filenameComponent->setBounds (165, topBound, w - 510, h - 10);
         filenameComponent->setVisible (true);
 
-        newDirectoryButton->setBounds (w - h + 4, topBound, h - 10, h - 10);
+        /* Shows the file name / format to be used for the next recording */
+        filenameText->setBounds (165 + w - 504, topBound, 280, h - 10);
+        filenameText->setVisible (true);
+
+        /* Toggle state determines whether a new root directory will be created for the next recording */
+        newDirectoryButton->setBounds (w - h - 22, topBound, h - 10, h - 10);
         newDirectoryButton->setVisible (true);
 
-        prependText->setBounds (165 + w - 490, topBound, 50, h - 10);
-        prependText->setVisible (true);
-
-        dateText->setBounds (165 + w - 435, topBound, 175, h - 10);
-        dateText->setVisible (true);
-
-        appendText->setBounds (165 + w - 255, topBound, 50, h - 10);
-        appendText->setVisible (true);
-
+        /* Toggle state determines whether new root directories will automatically be created for each recording */
+        forceNewDirectoryButton->setBounds (w - h + 4, topBound, h - 10, h - 10);
+        forceNewDirectoryButton->setVisible (true);
     }
     else
     {
-        filenameComponent->setVisible   (false);
-        newDirectoryButton->setVisible  (false);
-        prependText->setVisible         (false);
-        dateText->setVisible            (false);
-        appendText->setVisible          (false);
-        recordSelector->setVisible      (false);
+        filenameComponent->setVisible (false);
+        newDirectoryButton->setVisible (false);
+        forceNewDirectoryButton->setVisible (false);
+        filenameText->setVisible (false);
+        recordSelector->setVisible (false);
         recordOptionsButton->setVisible (false);
     }
 
     repaint();
 }
 
-void ControlPanel::openState(bool os)
+void ControlPanel::openState (bool os)
 {
     open = os;
 
-    cpb->setState(os);
+    showHideRecordingOptionsButton->setToggleState (os, dontSendNotification);
 
-    AccessClass::getUIComponent()->childComponentChanged();
+    if (! isConsoleApp)
+        AccessClass::getUIComponent()->childComponentChanged();
 }
 
-void ControlPanel::labelTextChanged(Label* label)
+void ControlPanel::labelTextChanged (Label* label)
 {
     for (auto* node : AccessClass::getProcessorGraph()->getRecordNodes())
-    {   
+    {
         node->newDirectoryNeeded = true;
     }
-    newDirectoryButton->setEnabledState(false);
-    masterClock->resetRecordTime();
 
-    dateText->setColour(Label::textColourId, Colours::grey);
+    clock->resetRecordingTime();
 }
 
 void ControlPanel::startRecording()
 {
+    if (newDirectoryButton->getToggleState())
+        clock->resetRecordingTime();
 
-    masterClock->startRecording(); // turn on recording
-    backgroundColour = Colour(255,0,0);
-    prependText->setEditable(false);
-    appendText->setEditable(false);
-    dateText->setColour(Label::textColourId, Colours::black);
+    clock->startRecording(); // turn on recording
 
-    graph->setRecordState(true);
+    // filenameText->setColour(Label::textColourId, Colours::black);
+
+    recordButton->updateImages (true);
+
+    showHideRecordingOptionsButton->setCustomBackground (true, Colour (255, 0, 0));
+
+    if (newDirectoryButton->getToggleState()) // new directory is required
+    {
+        for (auto& field : filenameFields)
+        {
+            field->incrementDirectoryIndex();
+        }
+
+        recordingDirectoryName = generateFilenameFromFields (false); // generate new name without placeholders
+
+        for (int recordNodeId : CoreServices::getAvailableRecordNodeIds())
+        {
+            CoreServices::RecordNode::createNewRecordingDirectory (recordNodeId);
+        }
+    }
+
+    filenameComponent->setEnabled (false);
+
+    LOGC ("Starting recording");
+
+    graph->setRecordState (true);
 
     repaint();
 }
 
 void ControlPanel::stopRecording()
 {
-    graph->setRecordState(false); // turn off recording in processor graph
+    hasRecorded = true;
 
-    masterClock->stopRecording();
-    newDirectoryButton->setEnabledState(true);
-    backgroundColour = Colour (51, 51, 51);
+    graph->setRecordState (false); // turn off recording in processor graph
 
-    prependText->setEditable(true);
-    appendText->setEditable(true);
+    clock->stopRecording();
 
-    recordButton->setToggleState(false, dontSendNotification);
+    if (forceNewDirectoryButton->getToggleState())
+    {
+        newDirectoryNeeded = true;
+        newDirectoryButton->setEnabled (false);
+    }
+    else
+    {
+        newDirectoryNeeded = false;
+        newDirectoryButton->setEnabled (true);
+    }
+
+    newDirectoryButton->setToggleState (newDirectoryNeeded, dontSendNotification);
+
+    recordButton->updateImages (false);
+    showHideRecordingOptionsButton->setCustomBackground (false, findColour (ThemeColours::windowBackground));
+
+    recordButton->setToggleState (false, dontSendNotification);
+
+    filenameComponent->setEnabled (true);
+
+    LOGC ("Stopping recording");
 
     repaint();
 }
 
-void ControlPanel::buttonClicked(Button* button)
-
+void ControlPanel::componentBeingDeleted (Component& component)
 {
-    if (button == newDirectoryButton && newDirectoryButton->getEnabledState())
-    {
-        for (auto* node : AccessClass::getProcessorGraph()->getRecordNodes())
-        {   
-            node->newDirectoryNeeded = true;
-        }
-        newDirectoryButton->setEnabledState(false);
-        masterClock->resetRecordTime();
+    /*Update filename fields as configured in the popup box upon exit. */
+    filenameConfigWindow = std::make_unique<FilenameConfigWindow> (filenameFields);
+    filenameText->setButtonText (generateFilenameFromFields (true));
 
-        dateText->setColour(Label::textColourId, Colours::grey);
+    //TODO: Assumes any change in filename settings should start a new directory next recording
+    if (! newDirectoryButton->getToggleState())
+    {
+        newDirectoryNeeded = true;
+        newDirectoryButton->setToggleState (newDirectoryNeeded, dontSendNotification);
+    }
+
+    CoreServices::saveRecoveryConfig();
+
+    component.removeComponentListener (this);
+}
+
+void ControlPanel::colourChanged()
+{
+    playButton->updateImages (getAcquisitionState());
+    recordButton->updateImages (getRecordingState());
+}
+
+void ControlPanel::buttonClicked (Button* button)
+{
+    if (button == showHideRecordingOptionsButton.get())
+    {
+        openState (button->getToggleState());
+        AccessClass::getUIComponent()->resized();
+        return;
+    }
+
+    if (button == filenameText.get() && ! getRecordingState())
+    {
+        filenameConfigWindow.reset();
+        filenameConfigWindow = std::make_unique<FilenameConfigWindow> (filenameFields);
+        filenameConfigWindow->setLookAndFeel (&getLookAndFeel());
+
+        CallOutBox& myBox = CallOutBox::launchAsynchronously (std::move (filenameConfigWindow),
+                                                              button->getScreenBounds(),
+                                                              nullptr);
+        myBox.addComponentListener (this);
+        myBox.setDismissalMouseClicksAreAlwaysConsumed (true);
 
         return;
     }
 
-    if (button == playButton)
+    if (button == newDirectoryButton.get())
     {
-        if (playButton->getToggleState())
+        //Setting the button state only takes effect on the next recording
+
+        return;
+    }
+
+    if (button == forceNewDirectoryButton.get())
+    {
+        if (button->getToggleState())
         {
-
-            if (graph->enableProcessors()) // start the processor graph
-            {
-                if (recordEngines[recordSelector->getSelectedId()-1]->isWindowOpen())
-                    recordEngines[recordSelector->getSelectedId()-1]->toggleConfigWindow();
-
-                audio->beginCallbacks(); // launches acquisition
-                masterClock->start(); // starts the clock
-                audioEditor->disable();
-
-                stopTimer();
-                startTimer(250); // refresh every 250 ms
-
-            }
-            recordSelector->setEnabled(false); // why is this outside the "if" statement?
-            recordOptionsButton->setEnabled(false);
+            newDirectoryNeeded = true;
+            newDirectoryButton->setToggleState (newDirectoryNeeded, dontSendNotification);
+            newDirectoryButton->setEnabled (false);
         }
         else
         {
+            if (hasRecorded)
+                newDirectoryButton->setEnabled (true);
+        }
+        return;
+    }
 
-            if (recordButton->getToggleState())
-            {
-                stopRecording();
-            }
-
-            audio->endCallbacks();
-            graph->disableProcessors();
-            refreshMeters();
-            masterClock->stop();
-            stopTimer();
-            startTimer(60000); // back to refresh every minute
-            audioEditor->enable();
-            recordSelector->setEnabled(true);
-            recordOptionsButton->setEnabled(true);
-
+    if (button == playButton.get())
+    {
+        if (playButton->getToggleState())
+        {
+            startAcquisition();
+        }
+        else
+        {
+            stopAcquisition();
         }
 
         return;
     }
 
-    if (button == recordButton)
+    if (button == recordButton.get())
     {
         if (recordButton->getToggleState())
         {
-            
-            if (!graph->hasRecordNode())
+            if (! graph->hasRecordNode())
             {
-                CoreServices::sendStatusMessage("Please insert at least one Record Node to start recording!");
-                recordButton->setToggleState(false, dontSendNotification);
+                if (! isConsoleApp)
+                {
+                    getLookAndFeel().playAlertSound();
+                    AccessClass::getUIComponent()->showBubbleMessage (getRecordButton(),
+                                                                      "Insert at least one Record Node to start recording");
+                }
+                CoreServices::sendStatusMessage ("Insert at least one Record Node to start recording.");
+                recordButton->setToggleState (false, dontSendNotification);
                 return;
             }
-            
+            else
+            {
+                if (! graph->allRecordNodeDirectoriesAreValid() && getAcquisitionState())
+                {
+                    recordButton->setToggleState (false, dontSendNotification);
+
+                    if (! isConsoleApp)
+                    {
+                        getLookAndFeel().playAlertSound();
+                        AlertWindow::showMessageBox (AlertWindow::WarningIcon,
+                                                     "Recording could not start",
+                                                     "One or more Record Nodes have an invalid recording path. "
+                                                     "Please ensure all Record Nodes are configured with a valid path before starting the recording.");
+                    }
+                    CoreServices::sendStatusMessage ("One or more Record Nodes have invalid recording path");
+                    return;
+                }
+
+                if (! graph->allRecordNodesAreSynchronized() && ! forceRecording)
+                {
+                    recordButton->setToggleState (false, dontSendNotification);
+
+                    int response = AlertWindow::showOkCancelBox (AlertWindow::WarningIcon,
+                                                                 "Data streams not synchronized",
+                                                                 "One or more data streams are not yet synchronized within "
+                                                                 "a Record Node. Are you sure want to start recording?",
+                                                                 "Yes",
+                                                                 "No");
+
+                    if (! response)
+                    {
+                        CoreServices::sendStatusMessage ("Recording was cancelled.");
+                        return;
+                    }
+
+                    recordButton->setToggleState (true, dontSendNotification);
+                    forceRecording = false;
+                }
+            }
+
             if (playButton->getToggleState())
             {
                 startRecording();
             }
             else
             {
-                if (graph->enableProcessors()) // start the processor graph
-                {
-                    if (recordEngines[recordSelector->getSelectedId()-1]->isWindowOpen())
-                        recordEngines[recordSelector->getSelectedId()-1]->toggleConfigWindow();
-					
-					startRecording();
-                    masterClock->start();
-					audio->beginCallbacks();
-                    audioEditor->disable();
-
-                    stopTimer();
-                    startTimer(250); // refresh every 250 ms
-
-                    
-
-                    playButton->setToggleState(true, dontSendNotification);
-                    recordSelector->setEnabled(false);
-                    recordOptionsButton->setEnabled(false);
-
-                }
+                startAcquisition (true);
             }
         }
         else
@@ -950,260 +1244,418 @@ void ControlPanel::buttonClicked(Button* button)
         }
     }
 
-    if (button == recordOptionsButton)
+    if (button == recordOptionsButton.get())
     {
-        int id = recordSelector->getSelectedId()-1;
-        if (id < 0) return;
-
-        recordEngines[id]->toggleConfigWindow();
+        int id = recordSelector->getSelectedId() - 1;
+        if (id < 0)
+            return;
     }
-
 }
 
-void ControlPanel::comboBoxChanged(ComboBox* combo)
+void ControlPanel::comboBoxChanged (ComboBox* combo)
 {
-
-    if (lastEngineIndex >= 0)
-    {
-        if (recordEngines[lastEngineIndex]->isWindowOpen())
-            recordEngines[lastEngineIndex]->toggleConfigWindow();
-    }
-    ScopedPointer<RecordEngine> re;
-    //AccessClass::getProcessorGraph()->getRecordNode()->clearRecordEngines();
     if (combo->getSelectedId() > 0)
     {
-        LOGD("Num engines: ", recordEngines.size());
-        re = recordEngines[combo->getSelectedId()-1]->instantiateEngine();
+        setSelectedRecordEngine (combo->getSelectedId() - 1);
     }
     else
     {
-        LOGD("Engine ComboBox: Bad ID");
-        combo->setSelectedId(1,dontSendNotification);
-        re = recordEngines[0]->instantiateEngine();
+        setSelectedRecordEngine (0);
+        combo->setSelectedId (1, dontSendNotification);
     }
-    //re->setUIComponent(getUIComponent());
-    re->registerManager(recordEngines[combo->getSelectedId()-1]);
-    //AccessClass::getProcessorGraph()->getRecordNode()->registerRecordEngine(re);
+}
 
-    //graph->getRecordNode()->newDirectoryNeeded = true;
-    newDirectoryButton->setEnabledState(false);
-    masterClock->resetRecordTime();
+void ControlPanel::setSelectedRecordEngine (int index)
+{
+    ScopedPointer<RecordEngine> re;
 
-    dateText->setColour(Label::textColourId, Colours::grey);
-    lastEngineIndex=combo->getSelectedId()-1;
+    re = recordEngines[index]->instantiateEngine();
+    re->registerManager (recordEngines[index]);
+
+    newDirectoryButton->setEnabled (false);
+    clock->resetRecordingTime();
+
+    lastEngineIndex = index;
+}
+
+void ControlPanel::filenameComponentChanged (FilenameComponent* fnComponent)
+{
+    File currentFile = fnComponent->getCurrentFile();
+
+    if (! currentFile.exists())
+    {
+        StringArray fileNames = fnComponent->getRecentlyUsedFilenames();
+        fileNames.removeString (currentFile.getFullPathName(), true);
+        fnComponent->setCurrentFile (CoreServices::getDefaultUserSaveDirectory(), true, dontSendNotification);
+        fnComponent->setRecentlyUsedFilenames (fileNames);
+
+        if (! isConsoleApp)
+        {
+            AccessClass::getUIComponent()->showBubbleMessage (fnComponent,
+                                                              "The selected recording directory does not exist. "
+                                                              "Setting the parent recording directory to the default user save directory.");
+        }
+
+        return;
+    }
+    else
+    {
+        for (auto recNode : AccessClass::getProcessorGraph()->getRecordNodes())
+        {
+            recNode->setDefaultRecordingDirectory (currentFile);
+        }
+    }
 }
 
 void ControlPanel::disableCallbacks()
 {
-
-    LOGD("Control panel received signal to disable callbacks.");
+    LOGD ("Control panel received signal to disable callbacks.");
 
     if (audio->callbacksAreActive())
     {
-        LOGD("Stopping audio.");
+        graph->stopAcquisition();
+
+        LOGD ("Stopping audio.");
         audio->endCallbacks();
-        LOGD("Disabling processors.");
-        graph->disableProcessors();
-        LOGD("Updating control panel.");
+        LOGD ("Disabling processors.");
+
+        LOGD ("Updating control panel.");
         refreshMeters();
         stopTimer();
-        startTimer(60000); // back to refresh every 10 seconds
-
+        startTimer (60000); // back to refresh every 10 seconds
     }
 
-    playButton->setToggleState(false, dontSendNotification);
-    recordButton->setToggleState(false, dontSendNotification);
-    recordSelector->setEnabled(true);
-    masterClock->stopRecording();
-    masterClock->stop();
-
+    playButton->setToggleState (false, dontSendNotification);
+    recordButton->setToggleState (false, dontSendNotification);
+    recordSelector->setEnabled (true);
+    clock->stopRecording();
+    clock->stop();
 }
-
-// void ControlPanel::actionListenerCallback(const String & msg)
-// {
-// 	LOGDD("Message Received");
-// 	if (playButton->getToggleState()) {
-// 		cpuMeter->updateCPU(audio->deviceManager.getCpuUsage());
-// 	}
-
-// 	cpuMeter->repaint();
-
-// 	diskMeter->updateDiskSpace(graph->getRecordNode()->getFreeSpace());
-// 	diskMeter->repaint();
-
-
-// }
 
 void ControlPanel::timerCallback()
 {
-    LOGDD("Message Received.");
     refreshMeters();
-
 }
 
 void ControlPanel::refreshMeters()
 {
     if (playButton->getToggleState())
     {
-        cpuMeter->updateCPU(audio->deviceManager.getCpuUsage());
+        cpuMeter->updateCPU (audio->deviceManager.getCpuUsage());
     }
     else
     {
-        cpuMeter->updateCPU(0.0f);
+        cpuMeter->updateCPU (0.0f);
     }
 
-    cpuMeter->repaint();
+    clock->repaint();
 
-    masterClock->repaint();
+    File currentDirectory = filenameComponent->getCurrentFile();
 
-    //diskMeter->updateDiskSpace(graph->getRecordNode()->getFreeSpace());
-    diskMeter->repaint();
+    diskMeter->updateDiskSpace (1.0f - float (currentDirectory.getBytesFreeOnVolume()) / float (currentDirectory.getVolumeTotalSize()));
 
     if (initialize)
     {
         stopTimer();
-        startTimer(60000); // check for disk updates every minute
+        startTimer (60000); // check for disk updates every minute
         initialize = false;
     }
 }
 
-bool ControlPanel::keyPressed(const KeyPress& key)
-{
-    LOGD("Control panel received", key.getKeyCode());
-
-    return false;
-
-}
-
 void ControlPanel::toggleState()
 {
-    open = !open;
+    open = ! open;
 
-    cpb->toggleState();
+    showHideRecordingOptionsButton->setToggleState (open, dontSendNotification);
     AccessClass::getUIComponent()->childComponentChanged();
 }
 
-String ControlPanel::getTextToAppend()
+void ControlPanel::saveStateToXml (XmlElement* xml)
 {
-    String t = appendText->getText();
+    XmlElement* controlPanelState = xml->createNewChildElement ("CONTROLPANEL");
+    controlPanelState->setAttribute ("isOpen", open);
+    controlPanelState->setAttribute ("recordPath", filenameComponent->getCurrentFile().getFullPathName());
+    controlPanelState->setAttribute ("recordEngine", recordEngines[recordSelector->getSelectedId() - 1]->getID());
+    controlPanelState->setAttribute ("clockMode", (int) clock->getMode());
+    controlPanelState->setAttribute ("clockReferenceTime", (int) clock->getReferenceTime());
+    controlPanelState->setAttribute ("forceNewDirectory", forceNewDirectoryButton->getToggleState());
 
-    if (t.length() > 0)
-    {
-        return "_" + t;
-    }
-    else
-    {
-        return t;
-    }
+    if (! isConsoleApp)
+        audioEditor->saveStateToXml (xml);
+
+    filenameConfigWindow->saveStateToXml (xml);
 }
 
-String ControlPanel::getTextToPrepend()
+void ControlPanel::loadStateFromXml (XmlElement* xml)
 {
-    String t = prependText->getText();
-
-    if (t.length() > 0)
+    for (auto* xmlNode : xml->getChildIterator())
     {
-        return t + "_";
-    }
-    else
-    {
-        return t;
-    }
-}
-
-void ControlPanel::setPrependText(String t)
-{
-    prependText->setText(t, sendNotificationSync);
-}
-
-void ControlPanel::setAppendText(String t)
-{
-    appendText->setText(t, sendNotificationSync);
-}
-
-void ControlPanel::setDateText(String t)
-{
-    dateText->setText(t, dontSendNotification);
-}
-
-
-void ControlPanel::saveStateToXml(XmlElement* xml)
-{
-
-    XmlElement* controlPanelState = xml->createNewChildElement("CONTROLPANEL");
-    controlPanelState->setAttribute("isOpen",open);
-	controlPanelState->setAttribute("recordPath", filenameComponent->getCurrentFile().getFullPathName());
-    controlPanelState->setAttribute("prependText",prependText->getText());
-    controlPanelState->setAttribute("appendText",appendText->getText());
-    controlPanelState->setAttribute("recordEngine",recordEngines[recordSelector->getSelectedId()-1]->getID());
-
-    audioEditor->saveStateToXml(xml);
-
-    /*
-    XmlElement* recordEnginesState = xml->createNewChildElement("RECORDENGINES");
-    for (int i=0; i < recordEngines.size(); i++)
-    {
-        XmlElement* reState = recordEnginesState->createNewChildElement("ENGINE");
-        reState->setAttribute("id",recordEngines[i]->getID());
-        reState->setAttribute("name",recordEngines[i]->getName());
-        recordEngines[i]->saveParametersToXml(reState);
-    }
-    */
-
-}
-
-void ControlPanel::loadStateFromXml(XmlElement* xml)
-{
-
-    forEachXmlChildElement(*xml, xmlNode)
-    {
-        if (xmlNode->hasTagName("CONTROLPANEL"))
+        if (xmlNode->hasTagName ("CONTROLPANEL"))
         {
-			String recordPath = xmlNode->getStringAttribute("recordPath", String::empty);
-			if (!recordPath.isEmpty())
-			{
-				filenameComponent->setCurrentFile(File(recordPath), true, sendNotificationAsync);
-			}
-            appendText->setText(xmlNode->getStringAttribute("appendText", ""), dontSendNotification);
-            prependText->setText(xmlNode->getStringAttribute("prependText", ""), dontSendNotification);
-			String selectedEngine = xmlNode->getStringAttribute("recordEngine");
-			for (int i = 0; i < recordEngines.size(); i++)
-			{
-				if (recordEngines[i]->getID() == selectedEngine)
-				{
-					recordSelector->setSelectedId(i + 1, sendNotification);
-				}
-			}
+            String recordPath = xmlNode->getStringAttribute ("recordPath", String());
+            if (! recordPath.isEmpty() && ! recordPath.equalsIgnoreCase ("default"))
+            {
+                if (! File (recordPath).exists())
+                    recordPath = CoreServices::getRecordingParentDirectory().getFullPathName();
+                filenameComponent->setCurrentFile (File (recordPath), true, sendNotificationAsync);
+            }
 
-            bool isOpen = xmlNode->getBoolAttribute("isOpen");
-            openState(isOpen);
+            String selectedEngine = xmlNode->getStringAttribute ("recordEngine");
+            for (int i = 0; i < recordEngines.size(); i++)
+            {
+                if (recordEngines[i]->getID() == selectedEngine)
+                {
+                    recordSelector->setSelectedId (i + 1, sendNotification);
+                }
+            }
 
+            clock->setMode ((Clock::Mode) xmlNode->getIntAttribute ("clockMode", Clock::Mode::DEFAULT));
+            clock->setReferenceTime ((Clock::ReferenceTime) xmlNode->getIntAttribute ("clockReferenceTime", Clock::ReferenceTime::CUMULATIVE));
+
+            bool isOpen = xmlNode->getBoolAttribute ("isOpen");
+            openState (isOpen);
+
+            if (xmlNode->getBoolAttribute ("forceNewDirectory"))
+                forceNewDirectoryButton->setToggleState (true, dontSendNotification);
+            else
+                forceNewDirectoryButton->setToggleState (false, dontSendNotification);
         }
-        else if (xmlNode->hasTagName("RECORDENGINES"))
+        else if (xmlNode->hasTagName ("RECORDENGINES"))
         {
             for (int i = 0; i < recordEngines.size(); i++)
             {
-                forEachXmlChildElementWithTagName(*xmlNode,xmlEngine,"ENGINE")
+                for (auto* xmlEngine : xmlNode->getChildWithTagNameIterator ("ENGINE"))
                 {
-                    if (xmlEngine->getStringAttribute("id") == recordEngines[i]->getID())
-                        recordEngines[i]->loadParametersFromXml(xmlEngine);
+                    if (xmlEngine->getStringAttribute ("id") == recordEngines[i]->getID())
+                        recordEngines[i]->loadParametersFromXml (xmlEngine);
                 }
             }
         }
     }
 
-    audioEditor->loadStateFromXml(xml);
+    if (! isConsoleApp)
+        audioEditor->loadStateFromXml (xml);
 
+    filenameConfigWindow->loadStateFromXml (xml);
+    generateFilenameFromFields (true);
 }
 
-
-StringArray ControlPanel::getRecentlyUsedFilenames()
+Array<String> ControlPanel::getRecentlyUsedFilenames()
 {
-    return filenameComponent->getRecentlyUsedFilenames();
+    return filenameComponent->getRecentlyUsedFilenames().strings;
 }
 
-
-void ControlPanel::setRecentlyUsedFilenames(const StringArray& filenames)
+void ControlPanel::setRecentlyUsedFilenames (const Array<String>& filenames)
 {
-    filenameComponent->setRecentlyUsedFilenames(filenames);
+    StringArray validFilenames;
+    for (const auto& filename : filenames)
+    {
+        if (File (filename).exists())
+        {
+            validFilenames.addIfNotAlreadyThere (filename);
+        }
+    }
+
+    filenameComponent->setRecentlyUsedFilenames (validFilenames);
+}
+
+static void forceFilenameEditor (int result, ControlPanel* panel)
+{
+    CallOutBox& myBox = CallOutBox::launchAsynchronously (std::move (panel->filenameConfigWindow),
+                                                          panel->filenameText->getScreenBounds(),
+                                                          nullptr);
+    myBox.addComponentListener (panel);
+    myBox.setDismissalMouseClicksAreAlwaysConsumed (true);
+
+    return;
+}
+
+String ControlPanel::getRecordingDirectoryName()
+{
+    return recordingDirectoryName;
+}
+
+void ControlPanel::createNewRecordingDirectory()
+{
+    //TODO: Remove dependency on button states/callbacks
+    newDirectoryNeeded = true;
+    MessageManager::callAsync ([this]
+                               { newDirectoryButton->setToggleState (true, dontSendNotification); });
+}
+
+String ControlPanel::getRecordingDirectoryPrependText()
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::PREPEND)
+        {
+            return field->value;
+        }
+    }
+    return "";
+}
+
+void ControlPanel::setRecordingDirectoryPrependText (String text)
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::PREPEND)
+        {
+            if (field->value != text)
+            {
+                field->newDirectoryNeeded = true;
+
+                if (text.length() == 0)
+                    field->state = FilenameFieldComponent::State::NONE;
+                else if (text == "auto")
+                    field->state = FilenameFieldComponent::State::AUTO;
+                else
+                {
+                    String errString = field->validate (text);
+                    if (errString.length())
+                        return; //TODO: Notify user of error via HTTPServer
+                    field->state = FilenameFieldComponent::State::CUSTOM;
+                    field->value = text;
+                }
+                createNewRecordingDirectory();
+
+                generateFilenameFromFields (true);
+            }
+        }
+    }
+}
+
+String ControlPanel::getRecordingDirectoryAppendText()
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::APPEND)
+        {
+            return field->value;
+        }
+    }
+    return "";
+}
+
+void ControlPanel::setRecordingDirectoryAppendText (String text)
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::APPEND)
+        {
+            if (field->value != text)
+            {
+                field->newDirectoryNeeded = true;
+
+                if (text.length() == 0)
+                    field->state = FilenameFieldComponent::State::NONE;
+                else if (text == "auto")
+                    field->state = FilenameFieldComponent::State::AUTO;
+                else
+                {
+                    String errString = field->validate (text);
+                    if (errString.length())
+                        return; //TODO: Notify user of error via HTTPServer
+                    field->state = FilenameFieldComponent::State::CUSTOM;
+                    field->value = text;
+                }
+                createNewRecordingDirectory();
+
+                generateFilenameFromFields (true);
+            }
+        }
+    }
+}
+
+String ControlPanel::getRecordingDirectoryBaseText()
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::MAIN)
+        {
+            return field->value;
+        }
+    }
+    return "";
+}
+
+void ControlPanel::setRecordingDirectoryBaseText (String text)
+{
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        if (field->type == FilenameFieldComponent::Type::MAIN)
+        {
+            if (field->value != text)
+            {
+                field->newDirectoryNeeded = true;
+
+                if (text == "auto")
+                {
+                    field->state = FilenameFieldComponent::State::AUTO;
+                }
+
+                else if (text.length() > 0)
+                {
+                    String errString = field->validate (text);
+                    if (errString.length())
+                        return; //TODO: Notify user of error via HTTPServer
+                    field->state = FilenameFieldComponent::State::CUSTOM;
+                    field->value = text;
+                }
+
+                createNewRecordingDirectory();
+
+                generateFilenameFromFields (true);
+            }
+        }
+    }
+}
+
+String ControlPanel::generateFilenameFromFields (bool usePlaceholderText)
+{
+    String filename = "";
+
+    for (auto& field : filenameFields) //loops in order through prepend, main, append
+    {
+        filename += field->getNextValue (usePlaceholderText);
+    }
+
+    MessageManager::callAsync ([this, filename]
+                               { filenameText->setButtonText (filename); });
+
+    return filename;
+}
+
+String ControlPanel::generateDatetimeFromFormat (String format)
+{
+    //TODO: Parse format and generate the proper date string
+    //For now use default format: "YYYY-MM-DD_HH-MM-SS"
+
+    //Generate current datetime in default format
+    Time calendar = Time::getCurrentTime();
+
+    Array<int> t;
+    t.add (calendar.getYear());
+    t.add (calendar.getMonth() + 1); // January = 0
+    t.add (calendar.getDayOfMonth());
+    t.add (calendar.getHours());
+    t.add (calendar.getMinutes());
+    t.add (calendar.getSeconds());
+
+    String datestring = "";
+
+    for (int n = 0; n < t.size(); n++)
+    {
+        if (t[n] < 10)
+            datestring += "0";
+
+        datestring += t[n];
+
+        if (n == 2)
+            datestring += "_";
+        else if (n < 5)
+            datestring += "-";
+    }
+
+    return datestring;
 }

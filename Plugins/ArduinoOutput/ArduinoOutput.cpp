@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -26,19 +26,11 @@
 
 #include <stdio.h>
 
-
 ArduinoOutput::ArduinoOutput()
-    : GenericProcessor      ("Arduino Output")
-    , outputChannel         (13)
-    , inputChannel          (-1)
-    , gateChannel           (-1)
-    , state                 (true)
-    , acquisitionIsActive   (false)
-    , deviceSelected        (false)
+    : GenericProcessor ("Arduino Output"), gateIsOpen (true), deviceSelected (false)
 {
-    setProcessorType (PROCESSOR_TYPE_SINK);
+    devices = getDevices();   
 }
-
 
 ArduinoOutput::~ArduinoOutput()
 {
@@ -46,159 +38,175 @@ ArduinoOutput::~ArduinoOutput()
         arduino.disconnect();
 }
 
+void ArduinoOutput::registerParameters()
+{
+    addCategoricalParameter (Parameter::PROCESSOR_SCOPE, "device", "Device", "The Arduino device to use", devices, 0, true);
+    addIntParameter (Parameter::PROCESSOR_SCOPE, "output_pin", "Output pin", "The Arduino pin to use", 13, 0, 13);
+    addIntParameter (Parameter::STREAM_SCOPE, "input_line", "Input line", "The TTL line for triggering output", 1, 1, 16);
+    addIntParameter (Parameter::STREAM_SCOPE, "gate_line", "Gate line", "The TTL line for gating the output", 0, 0, 16);
+
+    setDevice (devices[0], true);
+}
 
 AudioProcessorEditor* ArduinoOutput::createEditor()
 {
-    editor = new ArduinoOutputEditor (this, true);
-    return editor;
+    editor = std::make_unique<ArduinoOutputEditor> (this);
+    return editor.get();
 }
 
-
-void ArduinoOutput::setDevice (String devName)
+Array<String> ArduinoOutput::getDevices()
 {
-    if (! acquisitionIsActive)
+    Array<String> out;
+
+    vector<ofSerialDeviceInfo> devices = serial.getDeviceList();
+
+    for (int i = 0; i < devices.size(); i++)
     {
-        Time timer;
+
+        if (devices[i].getDeviceName().compare(0, 6, "ttyACM") == 0 ||  // Linux Communications Device Class
+            devices[i].getDeviceName().compare(0, 6, "ttyUSB") == 0 ||  // Linux FTDI chip
+            devices[i].getDeviceName().compare(0, 7, "tty.usb") == 0 || // macOS
+            devices[i].getDeviceName().compare(0, 7, "Arduino") == 0)   // Windows with driver installed
+        {
+            out.add (devices[i].getDevicePath());
+        }
+        
+    }
+
+    return out;
+}
+
+void ArduinoOutput::setDevice (String devName, bool initializing)
+{
+    LOGC ("Selecting device ", devName);
+
+    if (devName.length() == 0)
+        return;
+
+    Time timer;
+
+    /* Avoid connecting to the same device twice */
+    if (devName != deviceString)
+    {
+        if (arduino.isArduinoReady())
+            arduino.disconnect();
 
         arduino.connect (devName.toStdString());
+    }
 
-        if (arduino.isArduinoReady())
-        {
-            uint32 currentTime = timer.getMillisecondCounter();
+    if (arduino.isArduinoReady())
+    {
+        uint32 currentTime = timer.getMillisecondCounter();
 
-            arduino.sendProtocolVersionRequest();
-            timer.waitForMillisecondCounter (currentTime + 2000);
-            arduino.update();
-            arduino.sendFirmwareVersionRequest();
+        LOGC ("Sending protocol version request");
+        arduino.sendProtocolVersionRequest();
 
-            timer.waitForMillisecondCounter (currentTime + 4000);
-            arduino.update();
+        timer.waitForMillisecondCounter (currentTime + 200);
 
-            std::cout << "firmata v" << arduino.getMajorFirmwareVersion()
-                      << "." << arduino.getMinorFirmwareVersion() << std::endl;
-        }
+        LOGC ("Updating...");
+        arduino.update();
 
-        if (arduino.isInitialized())
-        {
-            std::cout << "Arduino is initialized." << std::endl;
-            arduino.sendDigitalPinMode (outputChannel, ARD_OUTPUT);
-            CoreServices::sendStatusMessage (("Arduino initialized at" + devName));
-            deviceSelected = true;
-        }
-        else
-        {
-            std::cout << "Arduino is NOT initialized." << std::endl;
-            CoreServices::sendStatusMessage (("Arduino could not be initialized at" + devName));
-        }
+        LOGC ("Sending firmware version request...");
+        arduino.sendFirmwareVersionRequest();
+
+        #ifdef WIN32
+        // Windows seems to work faster, but Linux needs more time
+        timer.waitForMillisecondCounter (currentTime + 500);
+        #else
+        timer.waitForMillisecondCounter (currentTime + 3000);
+        #endif
+
+        LOGC ("Updating...");
+        arduino.update();
+
+        LOGC ("firmata v", arduino.getMajorFirmwareVersion(), ".", arduino.getMinorFirmwareVersion());
+    }
+
+    deviceString = devName;
+
+    if (arduino.isInitialized())
+    {
+        LOGC ("Arduino is initialized.");
+        arduino.sendDigitalPinMode ((int) getParameter ("output_pin")->getValue(), ARD_OUTPUT);
+        CoreServices::sendStatusMessage (("Arduino initialized at " + devName));
+        deviceSelected = true;
     }
     else
     {
-        CoreServices::sendStatusMessage ("Cannot change device while acquisition is active.");
+        arduino.disconnect();
+        LOGC ("Arduino is NOT initialized.");
+        CoreServices::sendStatusMessage (("Arduino could not be initialized at " + devName));
+        deviceSelected = false;
     }
-}
 
-
-void ArduinoOutput::handleEvent (const EventChannel* eventInfo, const MidiMessage& event, int sampleNum)
-{
-    if (Event::getEventType(event) == EventChannel::TTL)
+    if (!initializing)
     {
-		TTLEventPtr ttl = TTLEvent::deserializeFromMessage(event, eventInfo);
-
-        //int eventNodeId = *(dataptr+1);
-        const int eventId         = ttl->getState() ? 1: 0;
-        const int eventChannel    = ttl->getChannel();
-
-        // std::cout << "Received event from " << eventNodeId
-        //           << " on channel " << eventChannel
-        //           << " with value " << eventId << std::endl;
-
-        if (eventChannel == gateChannel)
-        {
-            if (eventId == 1)
-                state = true;
-            else
-                state = false;
-        }
-
-        if (state)
-        {
-            if (inputChannel == -1 || eventChannel == inputChannel)
-            {
-                if (eventId == 0)
-                {
-                    arduino.sendDigital (outputChannel, ARD_LOW);
-                }
-                else
-                {
-                    arduino.sendDigital (outputChannel, ARD_HIGH);
-                }
-            }
-        }
+        CoreServices::updateSignalChain (this);
     }
+
 }
 
-
-void ArduinoOutput::setParameter (int parameterIndex, float newValue)
+void ArduinoOutput::updateSettings()
 {
-    // make sure current output channel is off:
-    arduino.sendDigital(outputChannel, ARD_LOW);
-
-    if (parameterIndex == 0)
-    {
-        outputChannel = (int) newValue;
-    }
-    else if (parameterIndex == 1)
-    {
-        inputChannel = (int) newValue;
-    }
-    else if (parameterIndex == 2)
-    {
-        gateChannel = (int) newValue;
-
-        if (gateChannel == -1)
-            state = true;
-        else
-            state = false;
-    }
+    isEnabled = deviceSelected;
 }
 
-
-void ArduinoOutput::setOutputChannel (int chan)
+bool ArduinoOutput::stopAcquisition()
 {
-    setParameter (0, chan);
-}
-
-
-void ArduinoOutput::setInputChannel (int chan)
-{
-    setParameter (1, chan - 1);
-}
-
-
-void ArduinoOutput::setGateChannel (int chan)
-{
-    setParameter (2, chan - 1);
-}
-
-
-bool ArduinoOutput::enable()
-{
-    acquisitionIsActive = true;
-
-    return deviceSelected;
-}
-
-
-bool ArduinoOutput::disable()
-{
-    arduino.sendDigital (outputChannel, ARD_LOW);
-    acquisitionIsActive = false;
+    arduino.sendDigital ((int) getParameter ("output_pin")->getValue(), ARD_LOW);
 
     return true;
 }
 
-
-void ArduinoOutput::process (AudioSampleBuffer& buffer)
+void ArduinoOutput::parameterValueChanged (Parameter* param)
 {
-    checkForEvents ();
+    if (param->getName().equalsIgnoreCase ("device"))
+    {
+        setDevice (getDevices()[param->getValue()]);
+    }
+    else if (param->getName().equalsIgnoreCase ("gate_line"))
+    {
+        if (int (param->getValue()) == 0)
+            gateIsOpen = true;
+        else
+            gateIsOpen = false;
+    }
+}
+
+void ArduinoOutput::process (AudioBuffer<float>& buffer)
+{
+    checkForEvents();
+}
+
+void ArduinoOutput::handleTTLEvent (TTLEventPtr event)
+{
+    const int eventBit = event->getLine() + 1;
+    DataStream* stream = getDataStream (event->getStreamId());
+
+    if (eventBit == int ((*stream)["gate_line"]))
+    {
+        if (event->getState())
+            gateIsOpen = true;
+        else
+            gateIsOpen = false;
+    }
+
+    if (gateIsOpen)
+    {
+        if (eventBit == int ((*stream)["input_line"]))
+        {
+            if (event->getState())
+            {
+                arduino.sendDigital (
+                    getParameter ("output_pin")->getValue(),
+                    ARD_HIGH);
+            }
+            else
+            {
+                arduino.sendDigital (
+                    getParameter ("output_pin")->getValue(),
+                    ARD_LOW);
+            }
+        }
+    }
 }

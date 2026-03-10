@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2013 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -21,7 +21,6 @@
 
 */
 
-
 #ifndef __PHASEDETECTOREDITOR_H_136829C6__
 #define __PHASEDETECTOREDITOR_H_136829C6__
 
@@ -39,94 +38,42 @@ class ElectrodeButton;
 
 */
 
-class PhaseDetectorEditor : public GenericEditor,
-    public ComboBox::Listener
+class PhaseDetectorEditor : public GenericEditor
 {
 public:
-    PhaseDetectorEditor(GenericProcessor* parentNode, bool useDefaultParameterEditors);
+    /** Constructor*/
+    PhaseDetectorEditor (GenericProcessor* parentNode);
 
-    virtual ~PhaseDetectorEditor();
-
-    void buttonEvent(Button* button);
-
-    void comboBoxChanged(ComboBox* c);
-
-    void updateSettings();
-
-    void saveCustomParameters(XmlElement* xml);
-    void loadCustomParameters(XmlElement* xml);
-
-	void startAcquisition() override;
-	void stopAcquisition() override;
+    /** Destructor*/
+    virtual ~PhaseDetectorEditor() {}
 
 private:
-
-    ScopedPointer<ComboBox> detectorSelector;
-
-    ScopedPointer<UtilityButton> plusButton;
-
-    void addDetector();
-
-    // ScopedPointer<ComboBox> inputChannelSelectionBox;
-    // ScopedPointer<ComboBox> outputChannelSelectionBox;
-
-    // ScopedPointer<Label> intputChannelLabel;
-    // ScopedPointer<Label> outputChannelLabel;
-
-    OwnedArray<DetectorInterface> interfaces;
-
-    int previousChannelCount;
-
-    Array<Colour> backgroundColours;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhaseDetectorEditor);
-
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PhaseDetectorEditor);
 };
 
-class DetectorInterface : public Component,
-    public ComboBox::Listener,
-    public Button::Listener
+class DetectorInterface : public ParameterEditor,
+                          public Button::Listener
 {
 public:
-    DetectorInterface(PhaseDetector*, Colour, int);
-    ~DetectorInterface();
+    /** Constructor*/
+    DetectorInterface (Parameter* param);
 
-    void paint(Graphics& g);
+    /** Destructor */
+    ~DetectorInterface() {}
 
-    void comboBoxChanged(ComboBox*);
-    void buttonClicked(Button*);
+    /** Renders the interface*/
+    void paint (Graphics& g);
 
-    void updateChannels(int);
+    /** Respond to button presses*/
+    void buttonClicked (Button*);
 
-    void setPhase(int);
-    void setInputChan(int);
-    void setOutputChan(int);
-    void setGateChan(int);
-
-    int getPhase();
-    int getInputChan();
-    int getOutputChan();
-    int getGateChan();
-
-	void setEnableStatus(bool status);
+    /** Updates the view*/
+    void updateView();
 
 private:
-
-    Colour backgroundColour;
-
     Path sineWave;
-    Font font;
-
-    int idNum;
-
-    PhaseDetector* processor;
 
     OwnedArray<ElectrodeButton> phaseButtons;
-
-    ScopedPointer<ComboBox> inputSelector;
-    ScopedPointer<ComboBox> gateSelector;
-    ScopedPointer<ComboBox> outputSelector;
-
 };
 
-#endif  // __PHASEDETECTOREDITOR_H_136829C6__
+#endif // __PHASEDETECTOREDITOR_H_136829C6__

@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,7 +25,7 @@
 #define __AUDIOCOMPONENT_H_D97C73CF__
 
 #include "../../JuceLibraryCode/JuceHeader.h"
-
+#include "../TestableExport.h"
 /**
 
   Interfaces with system audio hardware.
@@ -42,24 +42,25 @@
 
 */
 
-class AudioComponent
+class TESTABLE AudioComponent
 {
-
 public:
     /** Constructor. Finds the audio component (if there is one), and sets the
     default sample rate and buffer size.*/
     AudioComponent();
+
+    /** Destructor. Ends the audio callbacks if they are active.*/
     ~AudioComponent();
 
-    /** Begins the audio callbacks that drive data acquisition.*/
-    void beginCallbacks();
+    /** Begins the audio callbacks that drive data acquisition. Returns true if a valid audio device was found*/
+    bool beginCallbacks();
 
     /** Stops the audio callbacks that drive data acquisition.*/
     void endCallbacks();
 
     /** Connects the AudioComponent to the ProcessorGraph (crucial for any sort of
     data acquisition; done at startup).*/
-    void connectToProcessorGraph(AudioProcessorGraph* processorGraph);
+    void connectToProcessorGraph (AudioProcessorGraph* processorGraph);
 
     /** Disconnects the AudioComponent to the ProcessorGraph (only done when the application
     is about to close).*/
@@ -68,9 +69,12 @@ public:
     /** Returns true if the audio callbacks are active, false otherwise.*/
     bool callbacksAreActive();
 
+    /** Checks whether a device is available*/
+    bool checkForDevice();
+
     /** Restarts communication with the audio device in order to update settings
-    or just prior the start of data acquisition callbacks.*/
-    void restartDevice();
+    or just prior the start of data acquisition callbacks. Returns true if a device was found*/
+    bool restartDevice();
 
     /** Stops communication with the selected audio device (to conserve CPU load
     when callbacks are not active).*/
@@ -79,35 +83,50 @@ public:
     /** Returns the buffer size (in samples) currently being used.*/
     int getBufferSize();
 
+    /** Sets the buffer size (in samples) to be used.*/
+    void setBufferSize (int bufferSize);
+
     /** Returns the buffer size (in ms) currently being used.*/
     int getBufferSizeMs();
 
+    /** Returns the sample rate currently being used.*/
+    int getSampleRate();
+
+    /** Sets the sample rate to be used.*/
+    void setSampleRate (int sampleRate);
+
+    /** Returns the device type */
+    String getDeviceType();
+
+    /** Sets the device type */
+    void setDeviceType (String deviceType);
+
+    /** Sets the device name */
+    void setDeviceName (String deviceName);
+
+    /** Return the device name */
+    String getDeviceName();
+
+    /** Gets the available sample rates for the current device */
+    Array<double> getAvailableSampleRates();
+
+    /** Gets the available buffer sizes for the current device */
+    Array<int> getAvailableBufferSizes();
+
     /** Saves all audio settings that can be loaded to an XML element */
-    void saveStateToXml(XmlElement* parent);
+    void saveStateToXml (XmlElement* parent);
 
     /** Loads all possible settings from an XML element */
-    void loadStateFromXml(XmlElement* parent);
+    void loadStateFromXml (XmlElement* parent);
 
     AudioDeviceManager deviceManager;
 
 private:
-
     bool isPlaying;
 
-    ScopedPointer<AudioProcessorPlayer> graphPlayer;
+    std::unique_ptr<AudioProcessorPlayer> graphPlayer;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioComponent);
-
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioComponent);
 };
 
-
-
-
-
-
-
-
-
-
 #endif
-

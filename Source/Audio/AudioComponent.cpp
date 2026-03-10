@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -21,43 +21,46 @@
 
 */
 
-
 #include "AudioComponent.h"
+#include "../AccessClass.h"
+#include "../Processors/ProcessorGraph/ProcessorGraph.h"
 #include <stdio.h>
 
-
+#include "../CoreServices.h"
 #include "../Utils/Utils.h"
 
-AudioComponent::AudioComponent() : isPlaying(false)
+AudioComponent::AudioComponent() : isPlaying (false)
 {
+    AccessClass::setAudioComponent (this);
+
     bool initialized = false;
-    while (!initialized)
+    while (! initialized)
     {
         // if this is nonempty, we got an error
-        String error = deviceManager.initialise(0,  // numInputChannelsNeeded
-            2,  // numOutputChannelsNeeded
-            0,  // *savedState (XmlElement)
-            true, // selectDefaultDeviceOnFailure
-            String::empty, // preferred device
-            0); // preferred device setup options
+        String error = deviceManager.initialise (0, // numInputChannelsNeeded
+                                                 2, // numOutputChannelsNeeded
+                                                 0, // *savedState (XmlElement)
+                                                 true, // selectDefaultDeviceOnFailure
+                                                 String(), // preferred device
+                                                 0); // preferred device setup options
 
-        if (error == String::empty)
+        if (error == String())
         {
             initialized = true;
         }
         else
         {
-            String titleMessage = String("Audio device initialization error");
-            String contentMessage = String("There was a problem initializing the audio device:\n" + error);
+            String titleMessage = String ("Audio device initialization error");
+            String contentMessage = String ("There was a problem initializing the audio device:\n" + error);
             // this uses a bool since there are only two options
             // also, omitting parameters works fine, even though the docs don't show defaults
-            bool retryButtonClicked = AlertWindow::showOkCancelBox(AlertWindow::QuestionIcon,
-                titleMessage,
-                contentMessage,
-                String("Retry"),
-                String("Quit"));
+            bool retryButtonClicked = AlertWindow::showOkCancelBox (AlertWindow::QuestionIcon,
+                                                                    titleMessage,
+                                                                    contentMessage,
+                                                                    String ("Retry"),
+                                                                    String ("Quit"));
 
-            if (!retryButtonClicked) // quit button clicked
+            if (! retryButtonClicked) // quit button clicked
             {
                 JUCEApplication::quit();
                 break;
@@ -70,24 +73,20 @@ AudioComponent::AudioComponent() : isPlaying(false)
     // the error string doesn't tell you if there's no audio device found...
     if (aIOd == 0)
     {
-        String titleMessage = String("No audio device found");
-        String contentMessage = String("Couldn't find an audio device. ") +
-                                String("Perhaps some other program has control of the default one.");
-        AlertWindow::showMessageBox(AlertWindow::InfoIcon,
-                                    titleMessage,
-                                    contentMessage);
+        String titleMessage = String ("No audio device found");
+        String contentMessage = String ("Couldn't find an audio device. ") + String ("Perhaps some other program has control of the default one.");
+        AlertWindow::showMessageBox (AlertWindow::InfoIcon,
+                                     titleMessage,
+                                     contentMessage);
         JUCEApplication::quit();
     }
 
-
-    LOGD("Got audio device.");
-
     String devName = aIOd->getName();
 
-    LOGD("Audio device name: ", devName);
+    LOGC ("Audio device name: ", devName);
 
     AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager.getAudioDeviceSetup(setup);
+    setup = deviceManager.getAudioDeviceSetup();
 
     setup.bufferSize = 1024; /// larger buffer = fewer empty blocks, but longer latencies
     setup.useDefaultInputChannels = false;
@@ -96,64 +95,152 @@ AudioComponent::AudioComponent() : isPlaying(false)
     setup.outputChannels = 2;
     setup.sampleRate = 44100.0;
 
-    String msg = deviceManager.setAudioDeviceSetup(setup, false);
+    String msg = deviceManager.setAudioDeviceSetup (setup, false);
+
+    if (msg.isNotEmpty())
+        LOGE (msg);
 
     String devType = deviceManager.getCurrentAudioDeviceType();
-    LOGD("Audio device type: ", devType);
+    LOGC ("Audio device type: ", devType);
 
     float sr = setup.sampleRate;
     int buffSize = setup.bufferSize;
     String oDN = setup.outputDeviceName;
     BigInteger oC = setup.outputChannels;
 
-    LOGD("Audio output channels: ", oC.toInteger());
-    LOGD("Audio device sample rate: ", sr);
-    LOGD("Audio device buffer size: ", buffSize);
+    LOGC ("Audio output channels: ", oC.toInteger());
+    LOGC ("Audio device sample rate: ", sr);
+    LOGC ("Audio device buffer size: ", buffSize);
+    std::cout << std::endl;
 
-    graphPlayer = new AudioProcessorPlayer();
-
-    stopDevice(); // reduces the amount of background processing when
-    // device is not in use
-
-
+    graphPlayer = std::make_unique<AudioProcessorPlayer>();
 }
 
 AudioComponent::~AudioComponent()
 {
-
     if (callbacksAreActive())
         endCallbacks();
-
 }
 
 int AudioComponent::getBufferSize()
 {
     AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager.getAudioDeviceSetup(setup);
+    deviceManager.getAudioDeviceSetup (setup);
 
     return setup.bufferSize;
+}
+
+void AudioComponent::setBufferSize (int bufferSize)
+{
+    if (callbacksAreActive())
+    {
+        CoreServices::sendStatusMessage ("Cannot set buffer size while acquisition is active.");
+        return;
+    }
+
+    AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup (setup);
+
+    setup.bufferSize = bufferSize;
+
+    deviceManager.setAudioDeviceSetup (setup, true);
+
+    CoreServices::sendStatusMessage ("Set buffer size to " + String (deviceManager.getAudioDeviceSetup().bufferSize) + " samples.");
 }
 
 int AudioComponent::getBufferSizeMs()
 {
     AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager.getAudioDeviceSetup(setup);
+    deviceManager.getAudioDeviceSetup (setup);
 
-    return int(float(setup.bufferSize)/setup.sampleRate*1000);
+    return int (float (setup.bufferSize) / setup.sampleRate * 1000);
 }
 
-void AudioComponent::connectToProcessorGraph(AudioProcessorGraph* processorGraph)
+int AudioComponent::getSampleRate()
 {
+    AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup (setup);
 
-    graphPlayer->setProcessor(processorGraph);
+    return setup.sampleRate;
+}
 
+void AudioComponent::setSampleRate (int sampleRate)
+{
+    if (callbacksAreActive())
+    {
+        CoreServices::sendStatusMessage ("Cannot set sample rate while acquisition is active.");
+        return;
+    }
+
+    AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup (setup);
+
+    setup.sampleRate = sampleRate;
+
+    deviceManager.setAudioDeviceSetup (setup, true);
+
+    CoreServices::sendStatusMessage ("Set sample rate to " + String (deviceManager.getAudioDeviceSetup().sampleRate) + " Hz.");
+}
+
+String AudioComponent::getDeviceName()
+{
+    return deviceManager.getAudioDeviceSetup().outputDeviceName;
+}
+
+void AudioComponent::setDeviceName (String deviceName)
+{
+    if (callbacksAreActive())
+    {
+        CoreServices::sendStatusMessage ("Cannot set device name while acquisition is active.");
+        return;
+    }
+
+    AudioDeviceManager::AudioDeviceSetup setup;
+    deviceManager.getAudioDeviceSetup (setup);
+
+    setup.outputDeviceName = deviceName;
+
+    deviceManager.setAudioDeviceSetup (setup, true);
+
+    CoreServices::sendStatusMessage ("Set device name to " + deviceName);
+}
+
+String AudioComponent::getDeviceType()
+{
+    return deviceManager.getCurrentAudioDeviceType();
+}
+
+void AudioComponent::setDeviceType (String deviceType)
+{
+    if (callbacksAreActive())
+    {
+        CoreServices::sendStatusMessage ("Cannot set device type while acquisition is active.");
+        return;
+    }
+
+    deviceManager.setCurrentAudioDeviceType (deviceType, true);
+
+    CoreServices::sendStatusMessage ("Set device type to " + String (deviceManager.getCurrentDeviceTypeObject()->getTypeName()));
+}
+
+Array<double> AudioComponent::getAvailableSampleRates()
+{
+    return deviceManager.getCurrentAudioDevice()->getAvailableSampleRates();
+}
+
+Array<int> AudioComponent::getAvailableBufferSizes()
+{
+    return deviceManager.getCurrentAudioDevice()->getAvailableBufferSizes();
+}
+
+void AudioComponent::connectToProcessorGraph (AudioProcessorGraph* processorGraph)
+{
+    graphPlayer->setProcessor (processorGraph);
 }
 
 void AudioComponent::disconnectProcessorGraph()
 {
-
-    graphPlayer->setProcessor(0);
-
+    graphPlayer->setProcessor (0);
 }
 
 bool AudioComponent::callbacksAreActive()
@@ -161,150 +248,112 @@ bool AudioComponent::callbacksAreActive()
     return isPlaying;
 }
 
-void AudioComponent::restartDevice()
+bool AudioComponent::checkForDevice()
+{
+    if (deviceManager.getCurrentAudioDevice() == nullptr)
+    {
+        AudioDeviceManager::AudioDeviceSetup ads = deviceManager.getAudioDeviceSetup();
+        if (ads.outputDeviceName.isEmpty() && ads.inputDeviceName.isEmpty())
+            return false;
+    }
+
+    return true;
+}
+
+bool AudioComponent::restartDevice()
 {
     deviceManager.restartLastAudioDevice();
 
+    //if (deviceManager.getCurrentAudioDevice() != nullptr)
+    //{
+
+    //    return true;
+    //} else {
+    //   LOGD("Could not find audio device.");
+    //    return false;
+    // }
+
+    return true;
 }
 
 void AudioComponent::stopDevice()
 {
-
-    //deviceManager.closeAudioDevice();
+    deviceManager.closeAudioDevice();
 }
 
-void AudioComponent::beginCallbacks()
+bool AudioComponent::beginCallbacks()
 {
-
-    if (!isPlaying)
+    if (! isPlaying)
     {
-
-        //const MessageManagerLock mmLock;
-        // MessageManagerLock mml (Thread::getCurrentThread());
-
-        // if (mml.lockWasGained())
-        // {
-        //LOGDD("AUDIO COMPONENT GOT THAT LOCK!");
-        // } else {
-        //LOGDD("AUDIO COMPONENT COULDN'T GET THE LOCK...RETURNING.");
-        //     return;
-        // }
-
-        //     MessageManager* mm = MessageManager::getInstance();
-
-        //     if (mm->isThisTheMessageThread())
-        //LOGDD("THIS IS THE MESSAGE THREAD -- AUDIO COMPONENT");
-        //     else
-        //LOGDD("NOT THE MESSAGE THREAD -- AUDIO COMPONENT");
-
-
-
-        restartDevice();
-
-        int64 ms = Time::getCurrentTime().toMilliseconds();
-
-        while (Time::getCurrentTime().toMilliseconds() - ms < 100)
+        if (restartDevice())
         {
-            // pause to let things finish up
+            int64 ms = Time::getCurrentTime().toMilliseconds();
 
+            while (Time::getCurrentTime().toMilliseconds() - ms < 100)
+            {
+                // pause to let device initialize
+            }
+
+            LOGD ("Adding audio callback.");
+            deviceManager.addAudioCallback (graphPlayer.get());
+            isPlaying = true;
+            return true;
         }
-
-
-        LOGD("Adding audio callback.");
-        deviceManager.addAudioCallback(graphPlayer);
-        isPlaying = true;
+        else
+        {
+            LOGE ("No audio device found. Cannot start callbacks.");
+        }
     }
     else
     {
-        LOGD("beginCallbacks was called while acquisition was active.");
+        LOGE ("beginCallbacks was called while acquisition was active.");
     }
 
-    //int64 ms = Time::getCurrentTime().toMilliseconds();
-
-    //while(Time::getCurrentTime().toMilliseconds() - ms < 100)
-    //{
-    // pause to let things finish up
-
-    // }
-
+    return false;
 }
 
 void AudioComponent::endCallbacks()
 {
-
-    const MessageManagerLock mmLock; // add a lock to prevent crashes
-
-    MessageManagerLock mml (Thread::getCurrentThread());
-
-    if (mml.lockWasGained())
-    {
-        LOGDD("AUDIO COMPONENT GOT THAT LOCK!");
-    }
-
-    MessageManager* mm = MessageManager::getInstance();
-
-    if (mm->isThisTheMessageThread())
-    {
-        LOGDD("THIS IS THE MESSAGE THREAD -- AUDIO COMPONENT");
-    }
-    else
-    {
-        LOGDD("NOT THE MESSAGE THREAD -- AUDIO COMPONENT");
-    }
-
-
-    LOGD("Removing audio callback.");
-    deviceManager.removeAudioCallback(graphPlayer);
+    LOGD ("Removing audio callback.");
+    deviceManager.removeAudioCallback (graphPlayer.get());
     isPlaying = false;
-
-    stopDevice();
-
-    int64 ms = Time::getCurrentTime().toMilliseconds();
-
-    while (Time::getCurrentTime().toMilliseconds() - ms < 50)
-    {
-        // pause to let things finish up
-
-    }
-
-
 }
 
-void AudioComponent::saveStateToXml(XmlElement* parent)
+void AudioComponent::saveStateToXml (XmlElement* parent)
 {
     // JUCE's audioState XML format (includes all info)
-    ScopedPointer<XmlElement> audioState = deviceManager.createStateXml();
+    std::unique_ptr<XmlElement> audioState = deviceManager.createStateXml();
 
     if (audioState != nullptr)
     {
-        parent->addChildElement(audioState.release());
+        parent->addChildElement (audioState.release());
     }
 
     // Save type, buffer size, and sample rate as attributes separately
     // in case part of the audioState is invalid later, like the specific device names.
     AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager.getAudioDeviceSetup(setup);
+    deviceManager.getAudioDeviceSetup (setup);
 
-    parent->setAttribute("sampleRate", setup.sampleRate);
-    parent->setAttribute("bufferSize", setup.bufferSize);
-    parent->setAttribute("deviceType", deviceManager.getCurrentAudioDeviceType());
+    parent->setAttribute ("sampleRate", setup.sampleRate);
+    parent->setAttribute ("bufferSize", setup.bufferSize);
+    parent->setAttribute ("deviceType", deviceManager.getCurrentAudioDeviceType());
 }
 
-void AudioComponent::loadStateFromXml(XmlElement* parent)
+void AudioComponent::loadStateFromXml (XmlElement* parent)
 {
-    forEachXmlChildElement(*parent, child)
+    for (auto* child : parent->getChildIterator())
     {
-        if (!child->isTextElement())
+        if (! child->isTextElement())
         {
             deviceManager.closeAudioDevice(); // necessary to ensure correct device type gets created
 
-            String error = deviceManager.initialise(
-                0,              // numInputChannelsNeeded
-                2,              // numOutputChannelsNeeded
-                child,          // savedState
-                true,           // selectDefaultDeviceOnFailure
-                String::empty,  // preferred device
-                nullptr);       // preferred device setup options
+            String error = deviceManager.initialise (
+                0, // numInputChannelsNeeded
+                2, // numOutputChannelsNeeded
+                child, // savedState
+                true, // selectDefaultDeviceOnFailure
+                String(), // preferred device
+                nullptr); // preferred device setup options
 
             if (error.isEmpty())
             {
@@ -314,30 +363,35 @@ void AudioComponent::loadStateFromXml(XmlElement* parent)
     }
 
     // Now the important parameters separately, as a backup (in case the devices have different names or something)
-    String deviceType = parent->getStringAttribute("deviceType", String::empty);
-    if (!deviceType.isEmpty())
+    String deviceType = parent->getStringAttribute ("deviceType", String());
+    if (! deviceType.isEmpty())
     {
-        deviceManager.setCurrentAudioDeviceType(deviceType, true);
+        deviceManager.setCurrentAudioDeviceType (deviceType, true);
     }
 
     AudioDeviceManager::AudioDeviceSetup setup;
-    deviceManager.getAudioDeviceSetup(setup);
+    setup = deviceManager.getAudioDeviceSetup();
 
-    double sampleRate = parent->getDoubleAttribute("sampleRate");
+    double sampleRate = parent->getDoubleAttribute ("sampleRate");
     if (sampleRate > 0)
     {
         setup.sampleRate = sampleRate;
     }
 
-    int bufferSize = parent->getIntAttribute("bufferSize");
+    int bufferSize = parent->getIntAttribute ("bufferSize");
     if (bufferSize > 16 && bufferSize < 6000)
     {
         setup.bufferSize = bufferSize;
     }
     else
     {
-        LOGD("Buffer size out of range.");
+        LOGE ("Buffer size out of range.");
     }
 
-    deviceManager.setAudioDeviceSetup(setup, true);
+    String error = deviceManager.setAudioDeviceSetup (setup, true);
+
+    if (! error.isEmpty())
+    {
+        LOGE ("Error loading audio device setup: " + error);
+    }
 }

@@ -1,244 +1,227 @@
 /*
-------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-This file is part of the Open Ephys GUI
-Copyright (C) 2019 Open Ephys
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
 
-------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
 
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
 
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
-#include "RecordNode.h"
 #include "RecordEngine.h"
-//#include "../ProcessorGraph/ProcessorGraph.h"
-//#include "../../AccessClass.h"
+#include "RecordNode.h"
 
-#include "EngineConfigWindow.h"
-#include "OpenEphysFormat/OriginalRecording.h"
 #include "BinaryFormat/BinaryRecording.h"
 
 RecordEngine::RecordEngine()
-	: manager(nullptr), recordNode(nullptr)
+    : manager (nullptr), recordNode (nullptr)
 {
 }
 
-RecordEngine::~RecordEngine() {}
-
-void RecordEngine::setParameter(EngineParameter& parameter) {}
-
-void RecordEngine::resetChannels() {}
-
-void RecordEngine::registerRecordNode(RecordNode* node)
+#ifndef WIN32
+RecordEngine::~RecordEngine()
 {
-	recordNode = node;
+}
+#endif
+
+void RecordEngine::registerRecordNode (RecordNode* node)
+{
+    recordNode = node;
 }
 
-void RecordEngine::registerProcessor(const GenericProcessor* processor) {
+void RecordEngine::registerManager (RecordEngineManager* recordManager)
+{
+    manager = recordManager;
 }
 
-void RecordEngine::addDataChannel(int index, const DataChannel* chan) {}
-
-void RecordEngine::addEventChannel(int index, const EventChannel* chan) {}
-
-void RecordEngine::addSpikeElectrode(int index, const SpikeChannel* chan) {}
-
-void RecordEngine::startChannelBlock(bool lastBlock) {}
-
-void RecordEngine::endChannelBlock(bool lastBlock) {}
-
-const DataChannel* RecordEngine::getDataChannel(int index) const
+const DataStream* RecordEngine::getDataStream (int index) const
 {
-	return recordNode->getDataChannel(index);
+    return recordNode->dataStreams[index];
 }
 
-const EventChannel* RecordEngine::getEventChannel(int index) const
+const ContinuousChannel* RecordEngine::getContinuousChannel (int index) const
 {
-	return recordNode->getEventChannel(index);
+    return recordNode->continuousChannels[index];
 }
 
-const SpikeChannel* RecordEngine::getSpikeChannel(int index) const
+const EventChannel* RecordEngine::getEventChannel (int index) const
 {
-	return recordNode->getSpikeChannel(index);
+    if (index >= 0)
+        return recordNode->eventChannels[index];
+
+    return recordNode->getMessageChannel();
+}
+
+const SpikeChannel* RecordEngine::getSpikeChannel (int index) const
+{
+    return recordNode->spikeChannels[index];
 }
 
 String RecordEngine::generateDateString() const
 {
-	return recordNode->generateDateString();
+    return recordNode->generateDateString();
 }
 
-void RecordEngine::updateTimestamps(const Array<int64>& ts, int channel)
+void RecordEngine::updateLatestSampleNumbers (const Array<int64>& num, int channel)
 {
-	if (channel < 0)
-		timestamps = ts;
-	else
-		timestamps.set(channel, ts[channel]);
+    if (channel < 0)
+        sampleNumbers = num;
+    else
+        sampleNumbers.set (channel, num[channel]);
 }
 
-void RecordEngine::setChannelMapping(const Array<int>& chans, const Array<int>& chanProc, const Array<int>& chanOrder, OwnedArray<RecordProcessorInfo>& processors)
+void RecordEngine::setChannelMap (const Array<int>& globalChans,
+                                  const Array<int>& localChans)
 {
-	channelMap = chans;
-	chanProcessorMap = chanProc;
-	chanOrderMap = chanOrder;
-	recordProcessors.swapWith(processors);
+    globalChannelMap.clear();
+    localChannelMap.clear();
+
+    for (auto chan : globalChans)
+        globalChannelMap.add (chan);
+
+    for (auto chan : localChans)
+        localChannelMap.add (chan);
 }
 
-int64 RecordEngine::getTimestamp(int channel) const
+int64 RecordEngine::getLatestSampleNumber (int channel) const
 {
-	return timestamps[channel];
+    return sampleNumbers[channel];
 }
 
-int RecordEngine::getRealChannel(int channel) const
+int RecordEngine::getGlobalIndex (int channel) const
 {
-	return channelMap[channel];
+    return globalChannelMap[channel];
 }
 
-int RecordEngine::getNumRecordedChannels() const
+int RecordEngine::getLocalIndex (int channel) const
 {
-	return channelMap.size();
+    return localChannelMap[channel];
 }
 
-int RecordEngine::getNumRecordedProcessors() const
+int RecordEngine::getNumRecordedDataStreams() const
 {
-	return recordProcessors.size();
+    return recordNode->getTotalRecordedStreams();
 }
 
-int RecordEngine::getNumRecordedEvents() const
+int RecordEngine::getNumRecordedContinuousChannels() const
 {
-	return recordNode->getTotalEventChannels();
+    return globalChannelMap.size();
 }
 
-int RecordEngine::getNumRecordedSpikes() const
+int RecordEngine::getNumRecordedEventChannels() const
 {
-	return recordNode->getTotalSpikeChannels();
+    return recordNode->getTotalEventChannels();
 }
 
-void RecordEngine::registerSpikeSource(const GenericProcessor* processor) {}
-
-
-const RecordProcessorInfo& RecordEngine::getProcessorInfo(int processor) const
+int RecordEngine::getNumRecordedSpikeChannels() const
 {
-	return *recordProcessors[processor];
+    return recordNode->getTotalSpikeChannels();
 }
 
-int RecordEngine::getProcessorFromChannel(int channel) const
+void RecordEngine::writeContinuousDataBatch (const int* writeChannels,
+                                             const int* realChannels,
+                                             const float* const* dataBuffers,
+                                             const double* timestampBuffer,
+                                             int numChannels,
+                                             int numSamples,
+                                             int fileIndex)
 {
-	return chanProcessorMap[channel];
-}
-
-int RecordEngine::getChannelNumInProc(int channel) const
-{
-	return chanOrderMap[channel];
-}
-
-const String& RecordEngine::getLatestSettingsXml() const
-{
-	return recordNode->getLastSettingsXml();
-}
-
-void RecordEngine::startAcquisition() {}
-
-void RecordEngine::directoryChanged() {}
-
-void RecordEngine::registerManager(RecordEngineManager* recordManager)
-{
-	manager = recordManager;
+    // Default implementation: fall back to per-channel writes
+    // Subclasses can override for optimized batch processing
+    for (int i = 0; i < numChannels; i++)
+    {
+        writeContinuousData (writeChannels[i], realChannels[i], dataBuffers[i], timestampBuffer, numSamples);
+    }
 }
 
 void RecordEngine::configureEngine()
 {
-	if (!manager)
-		return;
+    if (! manager)
+        return;
 
-	for (int i = 0; i < manager->getNumParameters(); ++i)
-		setParameter(manager->getParameter(i));
+    for (int i = 0; i < manager->getNumParameters(); ++i)
+        setParameter (manager->getParameter (i));
 }
 
 //Manager
 
-EngineParameter::EngineParameter(EngineParameter::EngineParameterType paramType,
-	int paramId,
-	String paramName,
-	var defaultValue,
-	var min,
-	var max)
-	: type(paramType)
-	, name(paramName)
-	, id(paramId)
-	, def(defaultValue)
+EngineParameter::EngineParameter (EngineParameter::EngineParameterType paramType,
+                                  int paramId,
+                                  String paramName,
+                                  var defaultValue,
+                                  var min,
+                                  var max)
+    : type (paramType), name (paramName), id (paramId), def (defaultValue)
 {
-	if (paramType == BOOL && defaultValue.isBool())
-	{
-		boolParam.value = defaultValue;
-	}
-	else if (paramType == INT)
-	{
-		intParam.value = defaultValue;
-		intParam.min = min;
-		intParam.max = max;
-	}
-	else if (paramType == FLOAT)
-	{
-		floatParam.value = defaultValue;
-		floatParam.min = min;
-		floatParam.max = max;
-	}
-	else if (paramType == STR)
-	{
-		strParam.value = defaultValue;
-	}
-	else if (paramType == MULTI)
-	{
-		multiParam.value = defaultValue;
-	}
+    if (paramType == BOOL && defaultValue.isBool())
+    {
+        boolParam.value = defaultValue;
+    }
+    else if (paramType == INT)
+    {
+        intParam.value = defaultValue;
+        intParam.min = min;
+        intParam.max = max;
+    }
+    else if (paramType == FLOAT)
+    {
+        floatParam.value = defaultValue;
+        floatParam.min = min;
+        floatParam.max = max;
+    }
+    else if (paramType == STR)
+    {
+        strParam.value = defaultValue;
+    }
+    else if (paramType == MULTI)
+    {
+        multiParam.value = defaultValue;
+    }
 }
-
 
 void EngineParameter::restoreDefault()
 {
-	switch (type)
-	{
-	case INT:
-		intParam.value = def;
-		break;
+    switch (type)
+    {
+        case INT:
+            intParam.value = def;
+            break;
 
-	case FLOAT:
-		floatParam.value = def;
-		break;
+        case FLOAT:
+            floatParam.value = def;
+            break;
 
-	case BOOL:
-		boolParam.value = def;
-		break;
+        case BOOL:
+            boolParam.value = def;
+            break;
 
-	case STR:
-		strParam.value = def;
-		break;
+        case STR:
+            strParam.value = def;
+            break;
 
-	case MULTI:
-		multiParam.value = def;
+        case MULTI:
+            multiParam.value = def;
 
-	default:
-		break;
-	}
+        default:
+            break;
+    }
 }
 
-RecordEngineManager::RecordEngineManager(String engineID, String engineName, EngineCreator creatorFunc)
-	: creator(creatorFunc)
-	, id(engineID)
-	, name(engineName)
-	, window(nullptr)
+RecordEngineManager::RecordEngineManager (String engineID, String engineName, EngineCreator creatorFunc)
+    : creator (creatorFunc), id (engineID), name (engineName)
 {
 }
 
@@ -246,169 +229,135 @@ RecordEngineManager::~RecordEngineManager()
 {
 }
 
-void RecordEngineManager::addParameter(EngineParameter* param)
+void RecordEngineManager::addParameter (EngineParameter* param)
 {
-	parameters.add(param);
+    parameters.add (param);
 }
 
 int RecordEngineManager::getNumOfBuiltInEngines()
 {
-	return 2;
+    return 1;
 }
 
-RecordEngineManager* RecordEngineManager::createBuiltInEngineManager(int index)
+RecordEngineManager* RecordEngineManager::createBuiltInEngineManager (int index)
 {
-	switch (index)
-	{
-	case 0:
-		return BinaryRecording::getEngineManager();
-	case 1: 
-		return OriginalRecording::getEngineManager();
+    switch (index)
+    {
+        case 0:
+            return BinaryRecording::getEngineManager();
 
-	default:
-		return nullptr;
-	}
+        default:
+            return nullptr;
+    }
 }
 
 RecordEngine* RecordEngineManager::instantiateEngine()
 {
-	if (creator)
-	{
-		LOGDD("Got creator");
-		return creator();
-	}
-	//Built-in engines
+    if (creator)
+    {
+        return creator();
+    }
 
-	LOGD("Got:", id);
-	if (id == "RAWBINARY")
-	{
-		return new BinaryRecording();
-	}
-	else if (id == "OPENEPHYS")
-	{
-		return new OriginalRecording();
-	}
+    if (id == "BINARY")
+    {
+        return new BinaryRecording();
+    }
 
-	return nullptr;
+    return nullptr;
 }
 
 int RecordEngineManager::getNumParameters() const
 {
-	return parameters.size();
+    return parameters.size();
 }
 
-EngineParameter& RecordEngineManager::getParameter(int index)
+EngineParameter& RecordEngineManager::getParameter (int index)
 {
-	return *(parameters[index]);
+    return *(parameters[index]);
 }
 
 String RecordEngineManager::getName() const
 {
-	return name;
+    return name;
 }
 
 String RecordEngineManager::getID() const
 {
-	return id;
+    return id;
 }
 
-bool RecordEngineManager::isWindowOpen() const
+void RecordEngineManager::saveParametersToXml (XmlElement* xml)
 {
-	return false;
-	//return window ? true : false;
+    for (int i = 0; i < parameters.size(); ++i)
+    {
+        XmlElement* param = xml->createNewChildElement ("PARAMETER");
+        param->setAttribute ("id", parameters[i]->id);
+        switch (parameters[i]->type)
+        {
+            case EngineParameter::BOOL:
+                param->setAttribute ("type", "bool");
+                param->setAttribute ("value", parameters[i]->boolParam.value);
+                break;
+
+            case EngineParameter::INT:
+                param->setAttribute ("type", "int");
+                param->setAttribute ("value", parameters[i]->intParam.value);
+                break;
+
+            case EngineParameter::FLOAT:
+                param->setAttribute ("type", "float");
+                param->setAttribute ("value", parameters[i]->floatParam.value);
+                break;
+
+            case EngineParameter::STR:
+                param->setAttribute ("type", "string");
+                param->setAttribute ("value", parameters[i]->strParam.value);
+                break;
+
+            case EngineParameter::MULTI:
+                param->setAttribute ("type", "multi");
+                param->setAttribute ("value", parameters[i]->multiParam.value);
+
+            default:
+                break;
+        }
+    }
 }
 
-void RecordEngineManager::toggleConfigWindow()
+void RecordEngineManager::loadParametersFromXml (XmlElement* xml)
 {
-	if (window)
-	{
-		window->saveParameters();
-		window->setVisible(false);
-		window = nullptr;
-	}
-
-	else
-	{
-		window = new EngineConfigWindow(this);
-		window->setVisible(true);
-	}
+    for (int i = 0; i < parameters.size(); ++i)
+    {
+        for (auto* xmlNode : xml->getChildWithTagNameIterator ("PARAMETER"))
+        {
+            if (xmlNode->getIntAttribute ("id") == parameters[i]->id)
+            {
+                if ((xmlNode->getStringAttribute ("type") == "bool")
+                    && (parameters[i]->type == EngineParameter::BOOL))
+                {
+                    parameters[i]->boolParam.value = xmlNode->getBoolAttribute ("value");
+                }
+                else if ((xmlNode->getStringAttribute ("type") == "int")
+                         && (parameters[i]->type == EngineParameter::INT))
+                {
+                    parameters[i]->intParam.value = xmlNode->getIntAttribute ("value");
+                }
+                else if ((xmlNode->getStringAttribute ("type") == "float")
+                         && (parameters[i]->type == EngineParameter::FLOAT))
+                {
+                    parameters[i]->floatParam.value = xmlNode->getDoubleAttribute ("value");
+                }
+                else if ((xmlNode->getStringAttribute ("type") == "string")
+                         && (parameters[i]->type == EngineParameter::STR))
+                {
+                    parameters[i]->strParam.value = xmlNode->getStringAttribute ("value");
+                }
+                else if ((xmlNode->getStringAttribute ("type") == "multi")
+                         && (parameters[i]->type == EngineParameter::MULTI))
+                {
+                    parameters[i]->multiParam.value = xmlNode->getIntAttribute ("value");
+                }
+            }
+        }
+    }
 }
-
-void RecordEngineManager::saveParametersToXml(XmlElement* xml)
-{
-	for (int i = 0; i < parameters.size(); ++i)
-	{
-		XmlElement* param = xml->createNewChildElement("PARAMETER");
-		param->setAttribute("id", parameters[i]->id);
-		switch (parameters[i]->type)
-		{
-		case EngineParameter::BOOL:
-			param->setAttribute("type", "bool");
-			param->setAttribute("value", parameters[i]->boolParam.value);
-			break;
-
-		case EngineParameter::INT:
-			param->setAttribute("type", "int");
-			param->setAttribute("value", parameters[i]->intParam.value);
-			break;
-
-		case EngineParameter::FLOAT:
-			param->setAttribute("type", "float");
-			param->setAttribute("value", parameters[i]->floatParam.value);
-			break;
-
-		case EngineParameter::STR:
-			param->setAttribute("type", "string");
-			param->setAttribute("value", parameters[i]->strParam.value);
-			break;
-
-		case EngineParameter::MULTI:
-			param->setAttribute("type", "multi");
-			param->setAttribute("value", parameters[i]->multiParam.value);
-
-		default:
-			break;
-		}
-	}
-}
-
-void RecordEngineManager::loadParametersFromXml(XmlElement* xml)
-{
-	for (int i = 0; i < parameters.size(); ++i)
-	{
-		forEachXmlChildElementWithTagName(*xml, xmlNode, "PARAMETER")
-		{
-			if (xmlNode->getIntAttribute("id") == parameters[i]->id)
-			{
-				if ((xmlNode->getStringAttribute("type") == "bool")
-					&& (parameters[i]->type == EngineParameter::BOOL))
-				{
-					parameters[i]->boolParam.value = xmlNode->getBoolAttribute("value");
-				}
-				else if ((xmlNode->getStringAttribute("type") == "int")
-					&& (parameters[i]->type == EngineParameter::INT))
-				{
-					parameters[i]->intParam.value = xmlNode->getIntAttribute("value");
-				}
-				else if ((xmlNode->getStringAttribute("type") == "float")
-					&& (parameters[i]->type == EngineParameter::FLOAT))
-				{
-					parameters[i]->floatParam.value = xmlNode->getDoubleAttribute("value");
-				}
-				else if ((xmlNode->getStringAttribute("type") == "string")
-					&& (parameters[i]->type == EngineParameter::STR))
-				{
-					parameters[i]->strParam.value = xmlNode->getStringAttribute("value");
-				}
-				else if ((xmlNode->getStringAttribute("type") == "multi")
-					&& (parameters[i]->type == EngineParameter::MULTI))
-				{
-					parameters[i]->multiParam.value = xmlNode->getIntAttribute("value");
-				}
-			}
-		}
-	}
-}
-
-
-

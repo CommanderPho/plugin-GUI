@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -23,110 +23,88 @@
 
 #include "FileSource.h"
 
-
-FileSource::FileSource() 
-    : fileOpened    (false)
-    , numRecords    (0)
-    , activeRecord  (-1)
-    , filename      ("")
+FileSource::FileSource()
 {
 }
-
 
 FileSource::~FileSource()
 {
 }
-
 
 int FileSource::getNumRecords() const
 {
     return numRecords;
 }
 
-
 String FileSource::getRecordName (int index) const
 {
     return infoArray[index].name;
 }
-
 
 int FileSource::getRecordNumChannels (int index) const
 {
     return infoArray[index].channels.size();
 }
 
-
 int FileSource::getActiveNumChannels() const
 {
     return getRecordNumChannels (activeRecord.get());
 }
-
 
 float FileSource::getRecordSampleRate (int index) const
 {
     return infoArray[index].sampleRate;
 }
 
-
 float FileSource::getActiveSampleRate() const
 {
     return getRecordSampleRate (activeRecord.get());
 }
-
 
 int64 FileSource::getRecordNumSamples (int index) const
 {
     return infoArray[index].numSamples;
 }
 
-
 int64 FileSource::getActiveNumSamples() const
 {
     return getRecordNumSamples (activeRecord.get());
 }
-
 
 int FileSource::getActiveRecord() const
 {
     return activeRecord.get();
 }
 
+const EventInfo& FileSource::getEventInfo()
+{
+    return eventInfoMap[currentStream];
+}
 
 RecordedChannelInfo FileSource::getChannelInfo (int recordIndex, int channel) const
 {
     return infoArray[recordIndex].channels[channel];
 }
 
-
-RecordedChannelInfo FileSource::getChannelInfo (int channel) const
-{
-    return getChannelInfo (activeRecord.get(), channel);
-}
-
-
 void FileSource::setActiveRecord (int index)
 {
-//    activeRecord = index;
-    activeRecord.set(index);
-    updateActiveRecord();
+    activeRecord.set (index);
+    updateActiveRecord (index);
 }
-
 
 bool FileSource::isFileOpened() const
 {
     return fileOpened;
 }
 
-
 String FileSource::getFileName() const
 {
     return filename;
 }
 
-
-bool FileSource::OpenFile (File file)
+bool FileSource::openFile (File file)
 {
-    if (Open (file))
+    if (open (file))
     {
         fileOpened = true;
         fillRecordInfo();
@@ -136,7 +114,7 @@ bool FileSource::OpenFile (File file)
     else
     {
         fileOpened = false;
-        filename = String::empty;
+        filename = String();
     }
 
     return fileOpened;

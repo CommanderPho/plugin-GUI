@@ -1,34 +1,39 @@
 /*
   ==============================================================================
 
-   This file is part of the juce_core module of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission to use, copy, modify, and/or distribute this software for any purpose with
-   or without fee is hereby granted, provided that the above copyright notice and this
-   permission notice appear in all copies.
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD
-   TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN
-   NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
-   DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
-   IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
-   CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   ------------------------------------------------------------------------------
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   NOTE! This permissive ISC license applies ONLY to files within the juce_core module!
-   All other JUCE modules are covered by a dual GPL/commercial license, so if you are
-   using any other modules, be sure to check that you also comply with their license.
+   Or:
 
-   For more details, visit www.juce.com
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-#ifndef JUCE_SCOPEDLOCK_H_INCLUDED
-#define JUCE_SCOPEDLOCK_H_INCLUDED
-
+namespace juce
+{
 
 //==============================================================================
 /**
@@ -54,6 +59,8 @@
     @endcode
 
     @see GenericScopedUnlock, CriticalSection, SpinLock, ScopedLock, ScopedUnlock
+
+    @tags{Core}
 */
 template <class LockType>
 class GenericScopedLock
@@ -123,6 +130,8 @@ private:
     @endcode
 
     @see GenericScopedLock, CriticalSection, ScopedLock, ScopedUnlock
+
+    @tags{Core}
 */
 template <class LockType>
 class GenericScopedUnlock
@@ -193,6 +202,8 @@ private:
     @endcode
 
     @see CriticalSection::tryEnter, GenericScopedLock, GenericScopedUnlock
+
+    @tags{Core}
 */
 template <class LockType>
 class GenericScopedTryLock
@@ -201,16 +212,22 @@ public:
     //==============================================================================
     /** Creates a GenericScopedTryLock.
 
-        As soon as it is created, this will attempt to acquire the lock, and when the
-        GenericScopedTryLock is deleted, the lock will be released (if the lock was
-        successfully acquired).
+        If acquireLockOnInitialisation is true then as soon as this ScopedTryLock
+        is created, it will attempt to acquire the lock with tryEnter.
+
+        You can retry acquiring the lock by calling retryLock.
+
+        When GenericScopedTryLock is deleted, the lock will be released (if the lock
+        was successfully acquired).
 
         Make sure this object is created and deleted by the same thread,
         otherwise there are no guarantees what will happen! Best just to use it
         as a local stack object, rather than creating one with the new() operator.
+
+        @see retryLock, isLocked
     */
-    inline explicit GenericScopedTryLock (const LockType& lock) noexcept
-        : lock_ (lock), lockWasSuccessful (lock.tryEnter()) {}
+    inline explicit GenericScopedTryLock (const LockType& lock, bool acquireLockOnInitialisation = true) noexcept
+        : lock_ (lock), lockWasSuccessful (acquireLockOnInitialisation && lock.tryEnter()) {}
 
     /** Destructor.
 
@@ -225,13 +242,15 @@ public:
     /** Returns true if the mutex was successfully locked. */
     bool isLocked() const noexcept                  { return lockWasSuccessful; }
 
+    /** Retry gaining the lock by calling tryEnter on the underlying lock. */
+    bool retryLock() const noexcept                 { lockWasSuccessful = lock_.tryEnter(); return lockWasSuccessful; }
+
 private:
     //==============================================================================
     const LockType& lock_;
-    const bool lockWasSuccessful;
+    mutable bool lockWasSuccessful;
 
     JUCE_DECLARE_NON_COPYABLE (GenericScopedTryLock)
 };
 
-
-#endif   // JUCE_SCOPEDLOCK_H_INCLUDED
+} // namespace juce

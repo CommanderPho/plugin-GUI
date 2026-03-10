@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,65 +25,207 @@
 #define __VISUALIZER_H_C5943EC1__
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
+#include "../Editors/GenericEditor.h"
+#include "../GenericProcessor/GenericProcessor.h"
+#include "../Parameter/Parameter.h"
+#include "../Parameter/ParameterEditor.h"
+#include "../Parameter/ParameterEditorOwner.h"
+#include "../Parameter/ParameterOwner.h"
 #include "../PluginManager/OpenEphysPlugin.h"
 
 /**
 
-  Abstract base class for displaying data.
+  Abstract base class for displaying data in a tab or window.
+
+  Can also be used to create a larger settings interface 
+  than is possible inside a plugin's editor.
 
   @see LfpDisplayCanvas, SpikeDisplayCanvas
 
 */
 
 class PLUGIN_API Visualizer : public Component,
-    public Timer
+                              public Timer,
+                              public ParameterOwner,
+                              public ParameterEditorOwner
 
 {
 public:
-	Visualizer();
-	~Visualizer();
+    /** Constructor */
+    Visualizer (GenericProcessor* parentProcessor = nullptr);
 
-    /** Called when the component's tab becomes visible again.*/
-    virtual void refreshState() = 0;
+    /** Destructor */
+    virtual ~Visualizer();
 
-    /** Called when parameters of underlying data processor are changed.*/
-    virtual void update() = 0;
+    // ------------------------------------------------------------
+    //                  CRITICAL CLASS MEMBER
+    // ------------------------------------------------------------
 
-    /** Called instead of "repaint" to avoid redrawing underlying components if not necessary.*/
+    /** Refresh rate in Hz. Update this value to change the refresh rate
+        of your visualizer. */
+    float refreshRate = 50;
+
+    // ------------------------------------------------------------
+    //                  PURE VIRTUAL METHODS
+    //       (must be implemented by all Visualizers)
+    // ------------------------------------------------------------
+
+    /** Renders the Visualizer on each animation callback cycle
+        Called instead of Juce's "repaint()" to avoid redrawing underlying components
+        if not necessary.*/
     virtual void refresh() = 0;
 
-    /** Called when data acquisition is active.*/
-    virtual void beginAnimation() = 0;
+    /** Called when the Visualizer's tab becomes visible after being hidden .*/
+    virtual void refreshState() = 0;
 
-    /** Called when data acquisition ends.*/
-    virtual void endAnimation() = 0;
+    // ------------------------------------------------------------
+    //                   VIRTUAL METHODS
+    //       (can optionally be overridden by sub-classes)
+    // ------------------------------------------------------------
 
-    /** Called by an editor to initiate a parameter change.*/
-    virtual void setParameter(int, float) = 0;
+    /** Called when data acquisition begins. 
+        If the Visualizer includes live rendering, it should call
+        startCallbacks() within this method. */
+    virtual void beginAnimation() { startCallbacks(); }
 
-    /** Called by an editor to initiate a parameter change.*/
-    virtual void setParameter(int, int, int, float) = 0;
+    /** Called when data acquisition ends.
+       If the Visualizer includes live rendering, it should call
+       stopCallbacks() within this method. */
+    virtual void endAnimation() { stopCallbacks(); }
 
-    /** Starts the timer callbacks. */
-	void startCallbacks();
+    /** Save parameter settings to XML (called by all visualizers).*/
+    void saveToXml (XmlElement* xml);
 
-    /** Stops the timer callbacks. */
-	void stopCallbacks();
+    /** Load parameter settings from XML (called by all visualizers). */
+    void loadFromXml (XmlElement* xml);
 
-    /** Called whenever the timer is triggered. */
-	void timerCallback();
+    /** Saves custom visualizer parameters to XMLobject */
+    virtual void saveCustomParametersToXml (XmlElement* xml) {}
 
-    /** Refresh rate in Hz. */
-    float refreshRate;
+    /** Loads custom visualizer parameters from XML object */
+    virtual void loadCustomParametersFromXml (XmlElement* xml) {}
 
+    // ------------------------------------------------------------
+    //                     OTHER METHODS
+    // ------------------------------------------------------------
 
-    /** Saves parameters as XML */
-	virtual void saveVisualizerParameters(XmlElement* xml);
+    /** Called when the Visualizer is first created, and optionally when
+        the parameters of the underlying processor are changed. */
+    void update();
 
-    /** Loads parameters from XML */
-	virtual void loadVisualizerParameters(XmlElement* xml);
+    /** Called by the update() method to allow the visualizer to update its custom settings.*/
+    virtual void updateSettings() {}
 
+    /** Starts animation callbacks at refreshRate Hz. */
+    void startCallbacks();
+
+    /** Stops animation callbacks. */
+    void stopCallbacks();
+
+    /** Calls refresh(). */
+    void timerCallback();
+
+    void addParameterEditorOwner (ParameterEditorOwner* paramEditorOwner);
+
+    /** Initiates parameter value update */
+    void parameterChangeRequest (Parameter*);
+
+    GenericProcessor* getProcessor() { return processor; }
+
+protected:
+    // --------------------------------------------
+    //     PARAMETERS
+    // --------------------------------------------
+
+    /** Adds a boolean parameter, which will later be accessed by name*/
+    void addBooleanParameter (const String& name,
+                              const String& displayName,
+                              const String& description,
+                              bool defaultValue,
+                              bool deactivateDuringAcquisition = false);
+
+    /** Adds an integer parameter, which will later be accessed by name*/
+    void addIntParameter (const String& name,
+                          const String& displayName,
+                          const String& description,
+                          int defaultValue,
+                          int minValue,
+                          int maxValue,
+                          bool deactivateDuringAcquisition = false);
+
+    /** Adds a string parameter, which will later be accessed by name*/
+    void addStringParameter (const String& name,
+                             const String& displayName,
+                             const String& description,
+                             String defaultValue,
+                             bool deactivateDuringAcquisition = false);
+
+    /** Adds an float parameter, which will later be accessed by name*/
+    void addFloatParameter (const String& name,
+                            const String& displayName,
+                            const String& description,
+                            const String& unit,
+                            float defaultValue,
+                            float minValue,
+                            float maxValue,
+                            float stepSize,
+                            bool deactivateDuringAcquisition = false);
+
+    /** Adds a selected channels parameter, which will later be accessed by name*/
+    void addSelectedChannelsParameter (const String& name,
+                                       const String& displayName,
+                                       const String& description,
+                                       int maxSelectedChannels = 9999,
+                                       bool deactivateDuringAcquisition = false);
+
+    /** Adds a mask channels parameter, which will later be accessed by name*/
+    void addMaskChannelsParameter (const String& name,
+                                   const String& displayName,
+                                   const String& description,
+                                   bool deactivateDuringAcquisition = false);
+
+    /** Adds a categorical parameter, which will later be accessed by name*/
+    void addCategoricalParameter (const String& name,
+                                  const String& displayName,
+                                  const String& description,
+                                  Array<String> categories,
+                                  int defaultIndex,
+                                  bool deactivateDuringAcquisition = false);
+
+    /** Adds a selected stream parameter which holds the currentlu selected stream */
+    void addSelectedStreamParameter (const String& name,
+                                     const String& displayName,
+                                     const String& description,
+                                     Array<String> streamNames,
+                                     const int defaultIndex,
+                                     bool syncWithStreamSelector = false,
+                                     bool deactivateDuringAcquisition = true);
+
+    /** Adds a boolean parameter, which will later be accessed by name*/
+    void addNotificationParameter (const String& name,
+                                   const String& displayName,
+                                   const String& description,
+                                   bool deactivateDuringAcquisition = false);
+
+    /** Adds a parameter that allows the user to select a TTL Line
+     * @param maxAvailableLines The number of TTL lines available for selection
+     * @param canSelectNone Set to true if the user can select no TTL line (can't be used with syncMode = true)
+     */
+    void addTtlLineParameter (const String& name,
+                              const String& displayName,
+                              const String& description,
+                              int maxAvailableLines = 8,
+                              bool canSelectNone = false,
+                              bool deactivateDuringAcquisition = false);
+
+private:
+    GenericProcessor* processor;
+
+    OwnedArray<ParameterEditorOwner> parameterEditorOwners;
+
+    Array<ParameterEditor*> allParamEditors;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Visualizer);
 };
 
-
-#endif  // __VISUALIZER_H_C5943EC1__
+#endif // __VISUALIZER_H_C5943EC1__

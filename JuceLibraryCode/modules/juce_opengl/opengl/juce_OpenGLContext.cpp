@@ -1,26 +1,43 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
+
+#if JUCE_MAC
+ #include <juce_gui_basics/native/juce_PerScreenDisplayLinks_mac.h>
+#endif
+
+namespace juce
+{
 
 #if JUCE_IOS
 struct AppInactivityCallback // NB: this is a duplicate of an internal declaration in juce_core
@@ -33,10 +50,10 @@ extern Array<AppInactivityCallback*> appBecomingInactiveCallbacks;
 
 // On iOS, all GL calls will crash when the app is running in the background, so
 // this prevents them from happening (which some messy locking behaviour)
-struct iOSBackgroundProcessCheck  : public AppInactivityCallback
+struct iOSBackgroundProcessCheck final : public AppInactivityCallback
 {
-    iOSBackgroundProcessCheck()     { isBackgroundProcess(); appBecomingInactiveCallbacks.add (this); }
-    ~iOSBackgroundProcessCheck()    { appBecomingInactiveCallbacks.removeAllInstancesOf (this); }
+    iOSBackgroundProcessCheck()              { isBackgroundProcess(); appBecomingInactiveCallbacks.add (this); }
+    ~iOSBackgroundProcessCheck() override    { appBecomingInactiveCallbacks.removeAllInstancesOf (this); }
 
     bool isBackgroundProcess()
     {
@@ -61,37 +78,90 @@ private:
 
 #endif
 
-//==============================================================================
-class OpenGLContext::CachedImage  : public CachedComponentImage,
-                                    private ThreadPoolJob
+#if JUCE_WINDOWS && JUCE_WIN_PER_MONITOR_DPI_AWARE
+ extern JUCE_API double getScaleFactorForWindow (HWND);
+#endif
+
+static bool contextHasTextureNpotFeature()
 {
+    if (getOpenGLVersion() >= Version (2))
+        return true;
+
+    // If the version is < 2, we can't use the newer extension-checking API
+    // so we have to use glGetString
+    const auto* extensionsBegin = glGetString (GL_EXTENSIONS);
+
+    if (extensionsBegin == nullptr)
+        return false;
+
+    const auto* extensionsEnd = findNullTerminator (extensionsBegin);
+    const std::string extensionsString (extensionsBegin, extensionsEnd);
+    const auto stringTokens = StringArray::fromTokens (extensionsString.c_str(), false);
+    return stringTokens.contains ("GL_ARB_texture_non_power_of_two");
+}
+
+//==============================================================================
+class OpenGLContext::CachedImage final : public CachedComponentImage
+{
+    template <typename T, typename U>
+    static constexpr bool isFlagSet (const T& t, const U& u) { return (t & u) != 0; }
+
+    struct AreaAndScale
+    {
+        Rectangle<int> area;
+        double scale;
+
+        auto tie() const { return std::tie (area, scale); }
+
+        auto operator== (const AreaAndScale& other) const { return tie() == other.tie(); }
+        auto operator!= (const AreaAndScale& other) const { return tie() != other.tie(); }
+    };
+
+    class LockedAreaAndScale
+    {
+    public:
+        auto get() const
+        {
+            const ScopedLock lock (mutex);
+            return data;
+        }
+
+        template <typename Fn>
+        void set (const AreaAndScale& d, Fn&& ifDifferent)
+        {
+            const auto old = [&]
+            {
+                const ScopedLock lock (mutex);
+                return std::exchange (data, d);
+            }();
+
+            if (old != d)
+                ifDifferent();
+        }
+
+    private:
+        CriticalSection mutex;
+        AreaAndScale data { {}, 1.0 };
+    };
+
 public:
     CachedImage (OpenGLContext& c, Component& comp,
                  const OpenGLPixelFormat& pixFormat, void* contextToShare)
-        : ThreadPoolJob ("OpenGL Rendering"),
-          context (c), component (comp),
-          scale (1.0),
-         #if JUCE_OPENGL3
-          vertexArrayObject (0),
-         #endif
-         #if JUCE_OPENGL_ES
-          shadersAvailable (true),
-         #else
-          shadersAvailable (false),
-         #endif
-          hasInitialised (false),
-          needsUpdate (1), lastMMLockReleaseTime (0)
+        : context (c),
+          component (comp)
     {
-        nativeContext = new NativeContext (component, pixFormat, contextToShare,
-                                           c.useMultisampling, c.versionRequired);
+        nativeContext.reset (new NativeContext (component, pixFormat, contextToShare,
+                                                c.useMultisampling, c.versionRequired));
 
         if (nativeContext->createdOk())
-            context.nativeContext = nativeContext;
+            context.nativeContext = nativeContext.get();
         else
-            nativeContext = nullptr;
+            nativeContext.reset();
+
+        refreshDisplayLinkConnection();
     }
 
-    ~CachedImage()
+    ~CachedImage() override
     {
         stop();
     }
@@ -100,41 +170,69 @@ public:
     void start()
     {
         if (nativeContext != nullptr)
-        {
-            renderThread = new ThreadPool (1);
             resume();
-        }
     }
 
     void stop()
     {
-        if (renderThread != nullptr)
+        // make sure everything has finished executing
+        state |= StateFlags::pendingDestruction;
+
+        if (workQueue.size() > 0)
         {
-            pause();
-            renderThread = nullptr;
+            if (! renderThread->contains (this))
+                resume();
+
+            while (workQueue.size() != 0)
+                Thread::sleep (20);
         }
 
-        hasInitialised = false;
+        pause();
     }
 
     //==============================================================================
     void pause()
     {
-        if (renderThread != nullptr)
-        {
-            repaintEvent.signal();
-            renderThread->removeJob (this, true, -1);
-        }
+        renderThread->remove (this);
+
+        if ((state.fetch_and (~StateFlags::initialised) & StateFlags::initialised) == 0)
+            return;
+
+        ScopedContextActivator activator;
+        activator.activate (context);
+
+        if (context.renderer != nullptr)
+            context.renderer->openGLContextClosing();
+
+        associatedObjectNames.clear();
+        associatedObjects.clear();
+        cachedImageFrameBuffer.release();
+        nativeContext->shutdownOnRenderThread();
     }
 
     void resume()
     {
-        if (renderThread != nullptr)
-            renderThread->addJob (this, false);
+        renderThread->add (this);
     }
 
     //==============================================================================
-    void paint (Graphics&) override {}
+    void paint (Graphics&) override
+    {
+        if (MessageManager::getInstance()->isThisTheMessageThread())
+        {
+            updateViewportSize();
+        }
+        else
+        {
+            // If you hit this assertion, it's because paint has been called from a thread other
+            // than the message thread. This commonly happens when nesting OpenGL contexts, because
+            // the 'outer' OpenGL renderer will attempt to call paint on the 'inner' context's
+            // component from the OpenGL thread.
+            // Nesting OpenGL contexts is not directly supported, however there is a workaround:
+            // https://forum.juce.com/t/opengl-how-do-3d-with-custom-shaders-and-2d-with-juce-paint-methods-work-together/28026/7
+            jassertfalse;
+        }
+    }
 
     bool invalidateAll() override
     {
@@ -145,7 +243,7 @@ public:
 
     bool invalidate (const Rectangle<int>& area) override
     {
-        validArea.subtract (area * scale);
+        validArea.subtract (area.toFloat().transformedBy (transform).getSmallestIntegerContainer());
         triggerRepaint();
         return false;
     }
@@ -157,15 +255,17 @@ public:
 
     void triggerRepaint()
     {
-        needsUpdate = 1;
-        repaintEvent.signal();
+        state |= (StateFlags::pendingRender | StateFlags::paintComponents);
+        renderThread->triggerRepaint();
     }
 
     //==============================================================================
-    bool ensureFrameBufferSize()
+    bool ensureFrameBufferSize (Rectangle<int> viewportArea)
     {
-        const int fbW = cachedImageFrameBuffer.getWidth();
-        const int fbH = cachedImageFrameBuffer.getHeight();
+        JUCE_ASSERT_MESSAGE_MANAGER_IS_LOCKED
+
+        auto fbW = cachedImageFrameBuffer.getWidth();
+        auto fbH = cachedImageFrameBuffer.getHeight();
 
         if (fbW != viewportArea.getWidth() || fbH != viewportArea.getHeight() || ! cachedImageFrameBuffer.isValid())
         {
@@ -184,13 +284,13 @@ public:
         glClearColor (0, 0, 0, 0);
         glEnable (GL_SCISSOR_TEST);
 
-        const GLuint previousFrameBufferTarget = OpenGLFrameBuffer::getCurrentFrameBufferTarget();
+        auto previousFrameBufferTarget = OpenGLFrameBuffer::getCurrentFrameBufferTarget();
         cachedImageFrameBuffer.makeCurrentRenderingTarget();
-        const int imageH = cachedImageFrameBuffer.getHeight();
+        auto imageH = cachedImageFrameBuffer.getHeight();
 
-        for (const Rectangle<int>* i = list.begin(), * const e = list.end(); i != e; ++i)
+        for (auto& r : list)
         {
-            glScissor (i->getX(), imageH - i->getBottom(), i->getWidth(), i->getHeight());
+            glScissor (r.getX(), imageH - r.getBottom(), r.getWidth(), r.getHeight());
             glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         }
 
@@ -199,132 +299,242 @@ public:
         JUCE_CHECK_OPENGL_ERROR
     }
 
-    bool renderFrame()
+    struct ScopedContextActivator
     {
-        ScopedPointer<MessageManagerLock> mmLock;
+        bool activate (OpenGLContext& ctx)
+        {
+            if (! active)
+                active = ctx.makeActive();
 
-        const bool isUpdating = needsUpdate.compareAndSetBool (0, 1);
+            return active;
+        }
+
+        ~ScopedContextActivator()
+        {
+            if (active)
+                OpenGLContext::deactivateCurrentContext();
+        }
+
+    private:
+        bool active = false;
+    };
+
+    enum class RenderStatus
+    {
+        nominal,
+        messageThreadAborted,
+        noWork,
+    };
+
+    RenderStatus renderFrame (MessageManager::Lock& mmLock)
+    {
+        ScopedContextActivator contextActivator;
+
+        if (! isFlagSet (state, StateFlags::initialised))
+        {
+            switch (initialiseOnThread (contextActivator))
+            {
+                case InitResult::fatal:
+                case InitResult::retry: return RenderStatus::noWork;
+                case InitResult::success: break;
+            }
+        }
+
+        state |= StateFlags::initialised;
+
+       #if JUCE_IOS
+        if (backgroundProcessCheck.isBackgroundProcess())
+            return RenderStatus::noWork;
+       #endif
+
+        std::optional<MessageManager::Lock::ScopedTryLockType> scopedLock;
+
+        const auto stateToUse = state.fetch_and (StateFlags::persistent);
+
+       #if JUCE_MAC
+        // On macOS, we use a display link callback to trigger repaints, rather than
+        // letting them run at full throttle
+        const auto noAutomaticRepaint = true;
+       #else
+        const auto noAutomaticRepaint = ! context.continuousRepaint;
+       #endif
+
+        if (! isFlagSet (stateToUse, StateFlags::pendingRender) && noAutomaticRepaint)
+            return RenderStatus::noWork;
+
+        const auto isUpdating = isFlagSet (stateToUse, StateFlags::paintComponents);
 
         if (context.renderComponents && isUpdating)
         {
+            bool abortScope = false;
+            // If we early-exit here, we need to restore these flags so that the render is
+            // attempted again in the next time slice.
+            const ScopeGuard scope { [&] { if (! abortScope) state |= stateToUse; } };
+
             // This avoids hogging the message thread when doing intensive rendering.
-            if (lastMMLockReleaseTime + 1 >= Time::getMillisecondCounter())
-                Thread::sleep (2);
+            std::this_thread::sleep_until (lastMMLockReleaseTime + std::chrono::milliseconds { 2 });
 
-            mmLock = new MessageManagerLock (this);  // need to acquire this before locking the context.
-            if (! mmLock->lockWasGained())
-                return false;
+            if (renderThread->isListChanging())
+                return RenderStatus::messageThreadAborted;
 
-            updateViewportSize (false);
+            doWorkWhileWaitingForLock (contextActivator);
+
+            scopedLock.emplace (mmLock);
+
+            // If we can't get the lock here, it's probably because a context has been removed
+            // on the main thread.
+            // We return, just in case this renderer needs to be removed from the rendering thread.
+            // If another renderer is being removed instead, then we should be able to get the lock
+            // next time round.
+            if (! scopedLock->isLocked())
+                return RenderStatus::messageThreadAborted;
+
+            abortScope = true;
         }
 
-        if (! context.makeActive())
-            return false;
-
-        NativeContext::Locker locker (*nativeContext);
-
-        JUCE_CHECK_OPENGL_ERROR
-
-        if (context.renderer != nullptr)
         {
-            glViewport (0, 0, viewportArea.getWidth(), viewportArea.getHeight());
-            context.currentRenderScale = scale;
-            context.renderer->renderOpenGL();
-            clearGLError();
+            NativeContext::Locker locker (*nativeContext);
 
-            bindVertexArray();
-        }
+            if (! contextActivator.activate (context))
+                return RenderStatus::noWork;
 
-        if (context.renderComponents)
-        {
-            if (isUpdating)
+            JUCE_CHECK_OPENGL_ERROR
+
+            doWorkWhileWaitingForLock (contextActivator);
+
+            const auto currentAreaAndScale = areaAndScale.get();
+            const auto viewportArea = currentAreaAndScale.area;
+
+            if (context.renderer != nullptr)
             {
-                paintComponent();
+                OpenGLRendering::SavedBinding<OpenGLRendering::TraitsVAO> vaoBinding;
 
-                if (! hasInitialised)
-                    return false;
-
-                mmLock = nullptr;
-                lastMMLockReleaseTime = Time::getMillisecondCounter();
+                glViewport (0, 0, viewportArea.getWidth(), viewportArea.getHeight());
+                context.currentRenderScale = currentAreaAndScale.scale;
+                context.renderer->renderOpenGL();
+                clearGLError();
             }
 
-            glViewport (0, 0, viewportArea.getWidth(), viewportArea.getHeight());
-            drawComponentBuffer();
-        }
-
-        context.swapBuffers();
-
-        OpenGLContext::deactivateCurrentContext();
-        return true;
-    }
-
-    void updateViewportSize (bool canTriggerUpdate)
-    {
-        if (ComponentPeer* peer = component.getPeer())
-        {
-            lastScreenBounds = component.getTopLevelComponent()->getScreenBounds();
-
-            const double newScale = Desktop::getInstance().getDisplays()
-                                        .getDisplayContaining (lastScreenBounds.getCentre()).scale;
-
-            Rectangle<int> newArea (peer->getComponent().getLocalArea (&component, component.getLocalBounds())
-                                                        .withZeroOrigin()
-                                     * newScale);
-
-            if (scale != newScale || viewportArea != newArea)
+            if (context.renderComponents)
             {
-                scale = newScale;
-                viewportArea = newArea;
+                if (isUpdating)
+                {
+                    paintComponent (currentAreaAndScale);
 
-                if (canTriggerUpdate)
-                    invalidateAll();
+                    if (! isFlagSet (state, StateFlags::initialised))
+                        return RenderStatus::noWork;
+
+                    scopedLock.reset();
+                    lastMMLockReleaseTime = std::chrono::steady_clock::now();
+                }
+
+                glViewport (0, 0, viewportArea.getWidth(), viewportArea.getHeight());
+                drawComponentBuffer();
             }
         }
+
+        bufferSwapper.swap();
+        return RenderStatus::nominal;
     }
 
-    void bindVertexArray() noexcept
+    void updateViewportSize()
     {
-       #if JUCE_OPENGL3
-        if (vertexArrayObject != 0)
-            context.extensions.glBindVertexArray (vertexArrayObject);
-       #endif
+        JUCE_ASSERT_MESSAGE_THREAD
+
+        if (auto* peer = component.getPeer())
+        {
+           #if JUCE_MAC
+            updateScreen();
+
+            const auto displayScale = Desktop::getInstance().getGlobalScaleFactor() * [this]
+            {
+                if (auto* view = getCurrentView())
+                {
+                    if ([view respondsToSelector: @selector (backingScaleFactor)])
+                        return [(id) view backingScaleFactor];
+
+                    if (auto* window = [view window])
+                        return [window backingScaleFactor];
+                }
+
+                return areaAndScale.get().scale;
+            }();
+           #else
+            const auto displayScale = Desktop::getInstance().getDisplays()
+                                                            .getDisplayForRect (component.getTopLevelComponent()
+                                                                                        ->getScreenBounds())
+                                                           ->scale;
+           #endif
+
+            const auto localBounds = component.getLocalBounds();
+            const auto newArea = peer->getComponent().getLocalArea (&component, localBounds).withZeroOrigin() * displayScale;
+
+            // On Windows some hosts (Pro Tools 2022.7) do not take the current DPI into account
+            // when sizing plugin editor windows.
+            //
+            // Also in plugins on Windows, the plugin HWND's DPI settings generally don't reflect
+            // the desktop scaling setting and Displays::Display::scale will return an incorrect 1.0
+            // value. Our plugin wrappers will use a combination of querying the plugin HWND's
+            // parent HWND (the host HWND), and utilising the scale factor reported by the host
+            // through the plugin API. This scale is then added as a transformation to the
+            // AudioProcessorEditor.
+            //
+            // Hence, instead of querying the OS for the DPI of the editor window,
+            // we approximate based on the physical size of the window that was actually provided
+            // for the context to draw into. This may break if the OpenGL context's component is
+            // scaled differently in its width and height - but in this case, a single scale factor
+            // isn't that helpful anyway.
+            const auto newScale = (float) newArea.getWidth() / (float) localBounds.getWidth();
+
+            areaAndScale.set ({ newArea, newScale }, [&]
+            {
+                // Transform is only accessed when the message manager is locked
+                transform = AffineTransform::scale ((float) newArea.getWidth()  / (float) localBounds.getWidth(),
+                                                    (float) newArea.getHeight() / (float) localBounds.getHeight());
+
+                nativeContext->updateWindowPosition (peer->getAreaCoveredBy (component));
+                invalidateAll();
+            });
+        }
     }
 
     void checkViewportBounds()
     {
-        const Rectangle<int> screenBounds (component.getTopLevelComponent()->getScreenBounds());
+        auto screenBounds = component.getTopLevelComponent()->getScreenBounds();
 
         if (lastScreenBounds != screenBounds)
-            updateViewportSize (true);
+        {
+            updateViewportSize();
+            lastScreenBounds = screenBounds;
+        }
     }
 
-    void paintComponent()
+    void paintComponent (const AreaAndScale& currentAreaAndScale)
     {
+        JUCE_ASSERT_MESSAGE_MANAGER_IS_LOCKED
+
         // you mustn't set your own cached image object when attaching a GL context!
         jassert (get (component) == this);
 
-        if (! ensureFrameBufferSize())
+        if (! ensureFrameBufferSize (currentAreaAndScale.area))
             return;
 
-        RectangleList<int> invalid (viewportArea);
+        RectangleList<int> invalid (currentAreaAndScale.area);
         invalid.subtract (validArea);
-        validArea = viewportArea;
+        validArea = currentAreaAndScale.area;
 
         if (! invalid.isEmpty())
         {
             clearRegionInFrameBuffer (invalid);
 
             {
-                ScopedPointer<LowLevelGraphicsContext> g (createOpenGLGraphicsContext (context, cachedImageFrameBuffer));
+                std::unique_ptr<LowLevelGraphicsContext> g (createOpenGLGraphicsContext (context, cachedImageFrameBuffer));
                 g->clipToRectangleList (invalid);
-                g->addTransform (AffineTransform::scale ((float) scale));
+                g->addTransform (transform);
 
                 paintOwner (*g);
                 JUCE_CHECK_OPENGL_ERROR
             }
-
-            if (! context.isActive())
-                context.makeActive();
         }
 
         JUCE_CHECK_OPENGL_ERROR
@@ -332,10 +542,8 @@ public:
 
     void drawComponentBuffer()
     {
-       #if ! JUCE_ANDROID
-        glEnable (GL_TEXTURE_2D);
-        clearGLError();
-       #endif
+        if (! OpenGLRendering::TraitsVAO::isCoreProfile())
+            glEnable (GL_TEXTURE_2D);
 
        #if JUCE_WINDOWS
         // some stupidly old drivers are missing this function, so try to at least avoid a crash here,
@@ -344,10 +552,11 @@ public:
         jassert (context.extensions.glActiveTexture != nullptr);
         if (context.extensions.glActiveTexture != nullptr)
        #endif
+        {
             context.extensions.glActiveTexture (GL_TEXTURE0);
+        }
 
         glBindTexture (GL_TEXTURE_2D, cachedImageFrameBuffer.getTextureID());
-        bindVertexArray();
 
         const Rectangle<int> cacheBounds (cachedImageFrameBuffer.getWidth(), cachedImageFrameBuffer.getHeight());
         context.copyTexture (cacheBounds, cacheBounds, cacheBounds.getWidth(), cacheBounds.getHeight(), false);
@@ -394,66 +603,32 @@ public:
 
     void handleResize()
     {
-        updateViewportSize (true);
+        updateViewportSize();
 
        #if JUCE_MAC
-        if (hasInitialised)
+        if (isFlagSet (state, StateFlags::initialised))
         {
             [nativeContext->view update];
-            renderFrame();
+
+            // We're already on the message thread, no need to lock it again.
+            MessageManager::Lock mml;
+            renderFrame (mml);
         }
        #endif
     }
 
     //==============================================================================
-    JobStatus runJob() override
+    InitResult initialiseOnThread (ScopedContextActivator& activator)
     {
-        {
-            // Allow the message thread to finish setting-up the context before using it..
-            MessageManagerLock mml (this);
-            if (! mml.lockWasGained())
-                return ThreadPoolJob::jobHasFinished;
-        }
-
-        initialiseOnThread();
-        hasInitialised = true;
-
-        while (! shouldExit())
-        {
-           #if JUCE_IOS
-            if (backgroundProcessCheck.isBackgroundProcess())
-            {
-                repaintEvent.wait (300);
-                continue;
-            }
-           #endif
-
-            if (shouldExit())
-                break;
-
-            if (! renderFrame())
-                repaintEvent.wait (5); // failed to render, so avoid a tight fail-loop.
-            else if (! context.continuousRepaint && ! shouldExit())
-                repaintEvent.wait (-1);
-        }
-
-        hasInitialised = false;
-        context.makeActive();
-        shutdownOnThread();
-        OpenGLContext::deactivateCurrentContext();
-
-        return ThreadPoolJob::jobHasFinished;
-    }
-
-    void initialiseOnThread()
-    {
-        // On android, this can get called twice, so drop any previous state..
+        // On android, this can get called twice, so drop any previous state.
         associatedObjectNames.clear();
         associatedObjects.clear();
         cachedImageFrameBuffer.release();
 
-        context.makeActive();
-        nativeContext->initialiseOnRenderThread (context);
+        activator.activate (context);
+
+        if (const auto nativeResult = nativeContext->initialiseOnRenderThread (context); nativeResult != InitResult::success)
+            return nativeResult;
 
        #if JUCE_ANDROID
         // On android the context may be created in initialiseOnRenderThread
@@ -461,17 +636,26 @@ public:
         context.makeActive();
        #endif
 
-        context.extensions.initialise();
+        gl::loadFunctions();
 
-       #if JUCE_OPENGL3
-        if (OpenGLShaderProgram::getLanguageVersion() > 1.2)
+       #if JUCE_DEBUG && ! JUCE_DISABLE_ASSERTIONS
+        if (getOpenGLVersion() >= Version { 4, 3 } && glDebugMessageCallback != nullptr)
         {
-            context.extensions.glGenVertexArrays (1, &vertexArrayObject);
-            bindVertexArray();
+            glEnable (GL_DEBUG_OUTPUT);
+            glEnable (GL_DEBUG_OUTPUT_SYNCHRONOUS);
+            glDebugMessageCallback ([] (GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*)
+            {
+                // This may reiterate issues that are also flagged by JUCE_CHECK_OPENGL_ERROR.
+                // The advantage of this callback is that it will catch *all* errors, even if we
+                // forget to check manually.
+                DBG ("OpenGL DBG message: " << message);
+                jassert (type != GL_DEBUG_TYPE_ERROR && severity != GL_DEBUG_SEVERITY_HIGH);
+            }, nullptr);
         }
        #endif
 
-        glViewport (0, 0, component.getWidth(), component.getHeight());
+        const auto currentViewportArea = areaAndScale.get().area;
+        glViewport (0, 0, currentViewportArea.getWidth(), currentViewportArea.getHeight());
 
         nativeContext->setSwapInterval (1);
 
@@ -481,24 +665,76 @@ public:
         clearGLError();
        #endif
 
+        textureNpotSupported = contextHasTextureNpotFeature();
+
         if (context.renderer != nullptr)
             context.renderer->newOpenGLContextCreated();
+
+        return InitResult::success;
     }
 
-    void shutdownOnThread()
+    //==============================================================================
+    struct BlockingWorker final : public OpenGLContext::AsyncWorker
     {
-        if (context.renderer != nullptr)
-            context.renderer->openGLContextClosing();
+        BlockingWorker (OpenGLContext::AsyncWorker::Ptr && workerToUse)
+            : originalWorker (std::move (workerToUse))
+        {}
 
-       #if JUCE_OPENGL3
-        if (vertexArrayObject != 0)
-            context.extensions.glDeleteVertexArrays (1, &vertexArrayObject);
-       #endif
+        void operator() (OpenGLContext& calleeContext) override
+        {
+            if (originalWorker != nullptr)
+                (*originalWorker) (calleeContext);
 
-        associatedObjectNames.clear();
-        associatedObjects.clear();
-        cachedImageFrameBuffer.release();
-        nativeContext->shutdownOnRenderThread();
+            finishedSignal.signal();
+        }
+
+        void block() noexcept  { finishedSignal.wait(); }
+
+        OpenGLContext::AsyncWorker::Ptr originalWorker;
+        WaitableEvent finishedSignal;
+    };
+
+    void doWorkWhileWaitingForLock (ScopedContextActivator& contextActivator)
+    {
+        while (const auto work = workQueue.removeAndReturn (0))
+        {
+            if (renderThread->isListChanging() || ! contextActivator.activate (context))
+                break;
+
+            NativeContext::Locker locker (*nativeContext);
+
+            (*work) (context);
+            clearGLError();
+        }
+    }
+
+    void execute (OpenGLContext::AsyncWorker::Ptr workerToUse, bool shouldBlock)
+    {
+        if (! isFlagSet (state, StateFlags::pendingDestruction))
+        {
+            if (shouldBlock)
+            {
+                auto blocker = new BlockingWorker (std::move (workerToUse));
+                OpenGLContext::AsyncWorker::Ptr worker (*blocker);
+                workQueue.add (worker);
+
+                renderThread->abortLock();
+                context.triggerRepaint();
+
+                blocker->block();
+            }
+            else
+            {
+                workQueue.add (std::move (workerToUse));
+
+                renderThread->abortLock();
+                context.triggerRepaint();
+            }
+        }
+        else
+        {
+            jassertfalse; // you called execute AFTER you detached your OpenGLContext
+        }
     }
 
     //==============================================================================
@@ -507,29 +743,330 @@ public:
         return dynamic_cast<CachedImage*> (c.getCachedComponentImage());
     }
 
+    class RenderThread
+    {
+    public:
+        RenderThread() = default;
+
+        ~RenderThread()
+        {
+            flags.setDestructing();
+            thread.join();
+        }
+
+        void add (CachedImage* x)
+        {
+            const std::scoped_lock lock { listMutex };
+            images.push_back (x);
+        }
+
+        void remove (CachedImage* x)
+        {
+            JUCE_ASSERT_MESSAGE_THREAD;
+
+            flags.setSafe (false);
+            abortLock();
+
+            {
+                const std::scoped_lock lock { callbackMutex, listMutex };
+                images.remove (x);
+            }
+
+            flags.setSafe (true);
+        }
+
+        bool contains (CachedImage* x)
+        {
+            const std::scoped_lock lock { listMutex };
+            return std::find (images.cbegin(), images.cend(), x) != images.cend();
+        }
+
+        void triggerRepaint()   { flags.setRenderRequested(); }
+
+        void abortLock()        { messageManagerLock.abort(); }
+
+        bool isListChanging()   { return ! flags.isSafe(); }
+
+    private:
+        RenderStatus renderAll()
+        {
+            auto result = RenderStatus::noWork;
+
+            const std::scoped_lock lock { callbackMutex, listMutex };
+
+            for (auto* x : images)
+            {
+                listMutex.unlock();
+                const ScopeGuard scope { [&] { listMutex.lock(); } };
+
+                const auto status = x->renderFrame (messageManagerLock);
+
+                switch (status)
+                {
+                    case RenderStatus::noWork: break;
+                    case RenderStatus::nominal: result = RenderStatus::nominal; break;
+                    case RenderStatus::messageThreadAborted: return RenderStatus::messageThreadAborted;
+                }
+            }
+
+            return result;
+        }
+
+        /*  Allows the main thread to communicate changes to the render thread.
+
+            When the render thread needs to change in some way (asked to resume rendering,
+            a renderer is added/removed, or the thread needs to stop prior to destruction),
+            the main thread can set the appropriate flag on this structure. The render thread
+            will call waitForWork() repeatedly, pausing when the render thread has no work to do,
+            and resuming when requested by the main thread.
+        */
+        class Flags
+        {
+        public:
+            void setDestructing()       { update ([] (auto& f) { f |= destructorCalled; }); }
+            void setRenderRequested()   { update ([] (auto& f) { f |= renderRequested;  }); }
+
+            void setSafe (const bool safe)
+            {
+                update ([safe] (auto& f)
+                {
+                    if (safe)
+                        f |= listSafe;
+                    else
+                        f &= ~listSafe;
+                });
+            }
+
+            bool isSafe()
+            {
+                const std::scoped_lock lock { mutex };
+                return (flags & listSafe) != 0;
+            }
+
+            /*  Blocks until the 'safe' flag is set, and at least one other flag is set.
+                After returning, the renderRequested flag will be unset.
+                Returns true if rendering should continue.
+            */
+            bool waitForWork (bool requestRender)
+            {
+                std::unique_lock lock { mutex };
+                flags |= (requestRender ? renderRequested : 0);
+                condvar.wait (lock, [this] { return flags > listSafe; });
+                flags &= ~renderRequested;
+                return ((flags & destructorCalled) == 0);
+            }
+
+        private:
+            template <typename Fn>
+            void update (Fn fn)
+            {
+                {
+                    const std::scoped_lock lock { mutex };
+                    fn (flags);
+                }
+
+                condvar.notify_one();
+            }
+
+            enum
+            {
+                renderRequested  = 1 << 0,
+                destructorCalled = 1 << 1,
+                listSafe         = 1 << 2
+            };
+
+            std::mutex mutex;
+            std::condition_variable condvar;
+            int flags = listSafe;
+        };
+
+        MessageManager::Lock messageManagerLock;
+        std::mutex listMutex, callbackMutex;
+        std::list<CachedImage*> images;
+        Flags flags;
+
+        std::thread thread { [this]
+        {
+            Thread::setCurrentThreadName ("OpenGL Renderer");
+            while (flags.waitForWork (renderAll() != RenderStatus::noWork)) {}
+        } };
+    };
+
+    void refreshDisplayLinkConnection()
+    {
+       #if JUCE_MAC
+        if (context.continuousRepaint)
+        {
+            connection.emplace (sharedDisplayLinks->registerFactory ([this] (CGDirectDisplayID display)
+            {
+                return [this, display] (double)
+                {
+                    if (display == lastDisplay)
+                        triggerRepaint();
+                };
+            }));
+        }
+        else
+        {
+            connection.reset();
+        }
+       #endif
+    }
+
     //==============================================================================
-    ScopedPointer<NativeContext> nativeContext;
+    class BufferSwapper final : private AsyncUpdater
+    {
+    public:
+        explicit BufferSwapper (CachedImage& img)
+            : image (img) {}
+
+        ~BufferSwapper() override
+        {
+            cancelPendingUpdate();
+        }
+
+        void swap()
+        {
+            static const auto swapBuffersOnMainThread = []
+            {
+                const auto os = SystemStats::getOperatingSystemType();
+
+                if ((os & SystemStats::MacOSX) != 0)
+                    return (os != SystemStats::MacOSX && os < SystemStats::MacOSX_10_14);
+
+                return false;
+            }();
+
+            if (swapBuffersOnMainThread && ! MessageManager::getInstance()->isThisTheMessageThread())
+                triggerAsyncUpdate();
+            else
+                image.nativeContext->swapBuffers();
+        }
+
+    private:
+        void handleAsyncUpdate() override
+        {
+            ScopedContextActivator activator;
+            activator.activate (image.context);
+
+            NativeContext::Locker locker (*image.nativeContext);
+            image.nativeContext->swapBuffers();
+        }
+
+        CachedImage& image;
+    };
+
+    //==============================================================================
+    friend class NativeContext;
+    std::unique_ptr<NativeContext> nativeContext;
 
     OpenGLContext& context;
     Component& component;
 
+    SharedResourcePointer<RenderThread> renderThread;
+
     OpenGLFrameBuffer cachedImageFrameBuffer;
     RectangleList<int> validArea;
-    Rectangle<int> viewportArea, lastScreenBounds;
-    double scale;
-   #if JUCE_OPENGL3
-    GLuint vertexArrayObject;
-   #endif
+    Rectangle<int> lastScreenBounds;
+    AffineTransform transform;
+    LockedAreaAndScale areaAndScale;
 
     StringArray associatedObjectNames;
     ReferenceCountedArray<ReferenceCountedObject> associatedObjects;
 
-    WaitableEvent canPaintNowFlag, finishedPaintingFlag, repaintEvent;
-    bool shadersAvailable, hasInitialised;
-    Atomic<int> needsUpdate;
-    uint32 lastMMLockReleaseTime;
+    WaitableEvent canPaintNowFlag, finishedPaintingFlag;
+   #if JUCE_OPENGL_ES
+    bool shadersAvailable = true;
+   #else
+    bool shadersAvailable = false;
+   #endif
+    bool textureNpotSupported = false;
+    std::chrono::steady_clock::time_point lastMMLockReleaseTime{};
+    BufferSwapper bufferSwapper { *this };
 
-    ScopedPointer<ThreadPool> renderThread;
+   #if JUCE_MAC
+    NSView* getCurrentView() const
+    {
+        JUCE_ASSERT_MESSAGE_THREAD;
+
+        if (auto* peer = component.getPeer())
+            return static_cast<NSView*> (peer->getNativeHandle());
+
+        return nullptr;
+    }
+
+    NSWindow* getCurrentWindow() const
+    {
+        JUCE_ASSERT_MESSAGE_THREAD;
+
+        if (auto* view = getCurrentView())
+            return [view window];
+
+        return nullptr;
+    }
+
+    NSScreen* getCurrentScreen() const
+    {
+        JUCE_ASSERT_MESSAGE_THREAD;
+
+        if (auto* window = getCurrentWindow())
+            return [window screen];
+
+        return nullptr;
+    }
+
+    void updateScreen()
+    {
+        const auto screen = getCurrentScreen();
+        const auto display = ScopedDisplayLink::getDisplayIdForScreen (screen);
+
+        if (lastDisplay.exchange (display) == display)
+            return;
+
+        const auto newRefreshPeriod = sharedDisplayLinks->getNominalVideoRefreshPeriodSForScreen (display);
+
+        if (newRefreshPeriod != 0.0 && ! approximatelyEqual (std::exchange (refreshPeriod, newRefreshPeriod), newRefreshPeriod))
+            nativeContext->setNominalVideoRefreshPeriodS (newRefreshPeriod);
+
+        updateColourSpace();
+    }
+
+    void updateColourSpace()
+    {
+        if (auto* view = nativeContext->getNSView())
+            if (auto* window = [view window])
+                [window setColorSpace: [NSColorSpace sRGBColorSpace]];
+    }
+
+    std::atomic<CGDirectDisplayID> lastDisplay { 0 };
+    double refreshPeriod = 0.0;
+
+    FunctionNotificationCenterObserver observer { NSWindowDidChangeScreenNotification,
+                                                  getCurrentWindow(),
+                                                  [this] { updateScreen(); } };
+
+    // Note: the NSViewComponentPeer also has a SharedResourcePointer<PerScreenDisplayLinks> to
+    // avoid unnecessarily duplicating display-link threads.
+    SharedResourcePointer<PerScreenDisplayLinks> sharedDisplayLinks;
+
+    // On macOS, rather than letting swapBuffers block as appropriate, we use a display link
+    // callback to mark the view as needing to repaint.
+    std::optional<PerScreenDisplayLinks::Connection> connection;
+   #endif
+
+    enum StateFlags
+    {
+        pendingRender           = 1 << 0,
+        paintComponents         = 1 << 1,
+        pendingDestruction      = 1 << 2,
+        initialised             = 1 << 3,
+
+        // Flags that should retain their state after each frame
+        persistent              = initialised | pendingDestruction
+    };
+
+    std::atomic<int> state { 0 };
+    ReferenceCountedArray<OpenGLContext::AsyncWorker, CriticalSection> workQueue;
 
    #if JUCE_IOS
     iOSBackgroundProcessCheck backgroundProcessCheck;
@@ -539,8 +1076,8 @@ public:
 };
 
 //==============================================================================
-class OpenGLContext::Attachment  : public ComponentMovementWatcher,
-                                   private Timer
+class OpenGLContext::Attachment final : public ComponentMovementWatcher,
+                                        private Timer
 {
 public:
     Attachment (OpenGLContext& c, Component& comp)
@@ -550,31 +1087,22 @@ public:
             attach();
     }
 
-    ~Attachment()
+    ~Attachment() override
     {
         detach();
     }
 
     void detach()
     {
-        stopTimer();
-
-        Component& comp = *getComponent();
-
-       #if JUCE_MAC
-        [[(NSView*) comp.getWindowHandle() window] disableScreenUpdatesUntilFlush];
-       #endif
-
-        if (CachedImage* const oldCachedImage = CachedImage::get (comp))
-            oldCachedImage->stop(); // (must stop this before detaching it from the component)
-
+        auto& comp = *getComponent();
+        stop();
         comp.setCachedComponentImage (nullptr);
         context.nativeContext = nullptr;
     }
 
     void componentMovedOrResized (bool /*wasMoved*/, bool /*wasResized*/) override
     {
-        Component& comp = *getComponent();
+        auto& comp = *getComponent();
 
         if (isAttached (comp) != canBeAttached (comp))
             componentVisibilityChanged();
@@ -582,13 +1110,15 @@ public:
         if (comp.getWidth() > 0 && comp.getHeight() > 0
              && context.nativeContext != nullptr)
         {
-            if (CachedImage* const c = CachedImage::get (comp))
+            if (auto* c = CachedImage::get (comp))
                 c->handleResize();
 
-            if (ComponentPeer* peer = comp.getTopLevelComponent()->getPeer())
+            if (auto* peer = comp.getTopLevelComponent()->getPeer())
                 context.nativeContext->updateWindowPosition (peer->getAreaCoveredBy (comp));
         }
     }
+
+    using ComponentMovementWatcher::componentMovedOrResized;
 
     void componentPeerChanged() override
     {
@@ -598,7 +1128,7 @@ public:
 
     void componentVisibilityChanged() override
     {
-        Component& comp = *getComponent();
+        auto& comp = *getComponent();
 
         if (canBeAttached (comp))
         {
@@ -612,6 +1142,8 @@ public:
             detach();
         }
     }
+
+    using ComponentMovementWatcher::componentVisibilityChanged;
 
    #if JUCE_DEBUG || JUCE_LOG_ASSERTIONS
     void componentBeingDeleted (Component& c) override
@@ -628,9 +1160,9 @@ public:
 private:
     OpenGLContext& context;
 
-    static bool canBeAttached (const Component& comp) noexcept
+    bool canBeAttached (const Component& comp) noexcept
     {
-        return comp.getWidth() > 0 && comp.getHeight() > 0 && isShowingOrMinimised (comp);
+        return (! context.overrideCanAttach) && comp.getWidth() > 0 && comp.getHeight() > 0 && isShowingOrMinimised (comp);
     }
 
     static bool isShowingOrMinimised (const Component& c)
@@ -638,7 +1170,7 @@ private:
         if (! c.isVisible())
             return false;
 
-        if (Component* p = c.getParentComponent())
+        if (auto* p = c.getParentComponent())
             return isShowingOrMinimised (*p);
 
         return c.getPeer() != nullptr;
@@ -651,33 +1183,56 @@ private:
 
     void attach()
     {
-        Component& comp = *getComponent();
-        CachedImage* const newCachedImage = new CachedImage (context, comp,
-                                                             context.openGLPixelFormat,
-                                                             context.contextToShareWith);
+        auto& comp = *getComponent();
+        auto* newCachedImage = new CachedImage (context, comp,
+                                                context.openGLPixelFormat,
+                                                context.contextToShareWith);
         comp.setCachedComponentImage (newCachedImage);
-        newCachedImage->start(); // (must wait until this is attached before starting its thread)
-        newCachedImage->updateViewportSize (true);
 
-        startTimer (400);
+        start();
+    }
+
+    void stop()
+    {
+        stopTimer();
+
+        auto& comp = *getComponent();
+
+       #if JUCE_MAC
+        #if ! JUCE_MAC_API_VERSION_MIN_REQUIRED_AT_LEAST (15, 0)
+        // According to a warning triggered on macOS 15 and above this doesn't do anything!
+        [[(NSView*) comp.getWindowHandle() window] disableScreenUpdatesUntilFlush];
+        #endif
+       #endif
+
+        if (auto* oldCachedImage = CachedImage::get (comp))
+            oldCachedImage->stop(); // (must stop this before detaching it from the component)
+    }
+
+    void start()
+    {
+        auto& comp = *getComponent();
+
+        if (auto* cachedImage = CachedImage::get (comp))
+        {
+            cachedImage->start(); // (must wait until this is attached before starting its thread)
+            cachedImage->updateViewportSize();
+
+            startTimer (400);
+        }
     }
 
     void timerCallback() override
     {
-        if (CachedImage* const cachedImage = CachedImage::get (*getComponent()))
+        if (auto* cachedImage = CachedImage::get (*getComponent()))
             cachedImage->checkViewportBounds();
     }
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Attachment)
 };
 
 //==============================================================================
 OpenGLContext::OpenGLContext()
-    : nativeContext (nullptr), renderer (nullptr),
-      currentRenderScale (1.0), contextToShareWith (nullptr),
-      versionRequired (OpenGLContext::defaultGLVersion),
-      imageCacheMaxSize (8 * 1024 * 1024),
-      renderComponents (true),
-      useMultisampling (false),
-      continuousRepaint (false)
 {
 }
 
@@ -707,6 +1262,18 @@ void OpenGLContext::setComponentPaintingEnabled (bool shouldPaintComponent) noex
 void OpenGLContext::setContinuousRepainting (bool shouldContinuouslyRepaint) noexcept
 {
     continuousRepaint = shouldContinuouslyRepaint;
+
+   #if JUCE_MAC
+    if (auto* component = getTargetComponent())
+    {
+        detach();
+        attachment.reset (new Attachment (*this, *component));
+    }
+
+    if (auto* cachedImage = getCachedImage())
+        cachedImage->refreshDisplayLinkConnection();
+   #endif
+
     triggerRepaint();
 }
 
@@ -717,6 +1284,11 @@ void OpenGLContext::setPixelFormat (const OpenGLPixelFormat& preferredPixelForma
     jassert (nativeContext == nullptr);
 
     openGLPixelFormat = preferredPixelFormat;
+}
+
+void OpenGLContext::setTextureMagnificationFilter (OpenGLContext::TextureMagnificationFilter magFilterMode) noexcept
+{
+    texMagFilter = magFilterMode;
 }
 
 void OpenGLContext::setNativeSharedContext (void* nativeContextToShareWith) noexcept
@@ -749,16 +1321,16 @@ void OpenGLContext::attachTo (Component& component)
     if (getTargetComponent() != &component)
     {
         detach();
-        attachment = new Attachment (*this, component);
+        attachment.reset (new Attachment (*this, component));
     }
 }
 
 void OpenGLContext::detach()
 {
-    if (Attachment* a = attachment)
+    if (auto* a = attachment.get())
     {
         a->detach(); // must detach before nulling our pointer
-        attachment = nullptr;
+        attachment.reset();
     }
 
     nativeContext = nullptr;
@@ -776,22 +1348,22 @@ Component* OpenGLContext::getTargetComponent() const noexcept
 
 OpenGLContext* OpenGLContext::getContextAttachedTo (Component& c) noexcept
 {
-    if (CachedImage* const ci = CachedImage::get (c))
+    if (auto* ci = CachedImage::get (c))
         return &(ci->context);
 
     return nullptr;
 }
 
-static ThreadLocalValue<OpenGLContext*> currentThreadActiveContext;
+thread_local OpenGLContext* currentThreadActiveContext = nullptr;
 
 OpenGLContext* OpenGLContext::getCurrentContext()
 {
-    return currentThreadActiveContext.get();
+    return currentThreadActiveContext;
 }
 
 bool OpenGLContext::makeActive() const noexcept
 {
-    OpenGLContext*& current = currentThreadActiveContext.get();
+    auto& current = currentThreadActiveContext;
 
     if (nativeContext != nullptr && nativeContext->makeActive())
     {
@@ -811,12 +1383,12 @@ bool OpenGLContext::isActive() const noexcept
 void OpenGLContext::deactivateCurrentContext()
 {
     NativeContext::deactivateCurrentContext();
-    currentThreadActiveContext.get() = nullptr;
+    currentThreadActiveContext = nullptr;
 }
 
 void OpenGLContext::triggerRepaint()
 {
-    if (CachedImage* const cachedImage = getCachedImage())
+    if (auto* cachedImage = getCachedImage())
         cachedImage->triggerRepaint();
 }
 
@@ -846,9 +1418,15 @@ void* OpenGLContext::getRawContext() const noexcept
     return nativeContext != nullptr ? nativeContext->getRawContext() : nullptr;
 }
 
+bool OpenGLContext::isCoreProfile() const
+{
+    auto* c = getCachedImage();
+    return c != nullptr && OpenGLRendering::TraitsVAO::isCoreProfile();
+}
+
 OpenGLContext::CachedImage* OpenGLContext::getCachedImage() const noexcept
 {
-    if (Component* const comp = getTargetComponent())
+    if (auto* comp = getTargetComponent())
         return CachedImage::get (*comp);
 
     return nullptr;
@@ -856,29 +1434,35 @@ OpenGLContext::CachedImage* OpenGLContext::getCachedImage() const noexcept
 
 bool OpenGLContext::areShadersAvailable() const
 {
-    CachedImage* const c = getCachedImage();
+    auto* c = getCachedImage();
     return c != nullptr && c->shadersAvailable;
+}
+
+bool OpenGLContext::isTextureNpotSupported() const
+{
+    auto* c = getCachedImage();
+    return c != nullptr && c->textureNpotSupported;
 }
 
 ReferenceCountedObject* OpenGLContext::getAssociatedObject (const char* name) const
 {
     jassert (name != nullptr);
 
-    CachedImage* const c = getCachedImage();
+    auto* c = getCachedImage();
 
     // This method must only be called from an openGL rendering callback.
     jassert (c != nullptr && nativeContext != nullptr);
     jassert (getCurrentContext() != nullptr);
 
-    const int index = c->associatedObjectNames.indexOf (name);
-    return index >= 0 ? c->associatedObjects.getUnchecked (index) : nullptr;
+    auto index = c->associatedObjectNames.indexOf (name);
+    return index >= 0 ? c->associatedObjects.getUnchecked (index).get() : nullptr;
 }
 
 void OpenGLContext::setAssociatedObject (const char* name, ReferenceCountedObject* newObject)
 {
     jassert (name != nullptr);
 
-    if (CachedImage* const c = getCachedImage())
+    if (auto* c = getCachedImage())
     {
         // This method must only be called from an openGL rendering callback.
         jassert (nativeContext != nullptr);
@@ -909,6 +1493,14 @@ void OpenGLContext::setAssociatedObject (const char* name, ReferenceCountedObjec
 void OpenGLContext::setImageCacheSize (size_t newSize) noexcept     { imageCacheMaxSize = newSize; }
 size_t OpenGLContext::getImageCacheSize() const noexcept            { return imageCacheMaxSize; }
 
+void OpenGLContext::execute (OpenGLContext::AsyncWorker::Ptr workerToUse, bool shouldBlock)
+{
+    if (auto* c = getCachedImage())
+        c->execute (std::move (workerToUse), shouldBlock);
+    else
+        jassertfalse; // You must have attached the context to a component
+}
+
 //==============================================================================
 struct DepthTestDisabler
 {
@@ -933,23 +1525,33 @@ struct DepthTestDisabler
 void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
                                  const Rectangle<int>& anchorPosAndTextureSize,
                                  const int contextWidth, const int contextHeight,
-                                 bool flippedVertically)
+                                 bool flippedVertically,
+                                 bool blend)
 {
     if (contextWidth <= 0 || contextHeight <= 0)
         return;
 
     JUCE_CHECK_OPENGL_ERROR
-    glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable (GL_BLEND);
+    if (blend)
+    {
+        glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glEnable (GL_BLEND);
+    }
+    else
+    {
+        glDisable (GL_BLEND);
+    }
 
     DepthTestDisabler depthDisabler;
 
     if (areShadersAvailable())
     {
-        struct OverlayShaderProgram  : public ReferenceCountedObject
+        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsVAO> vaoBinding;
+
+        struct OverlayShaderProgram final : public ReferenceCountedObject
         {
-            OverlayShaderProgram (OpenGLContext& context)
-                : program (context), builder (program), params (program)
+            explicit OverlayShaderProgram (OpenGLContext& context)
+                : program (context), params (program)
             {}
 
             static const OverlayShaderProgram& select (OpenGLContext& context)
@@ -967,11 +1569,12 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
                 return *program;
             }
 
-            struct ProgramBuilder
+            struct BuiltProgram final : public OpenGLShaderProgram
             {
-                ProgramBuilder (OpenGLShaderProgram& prog)
+                explicit BuiltProgram (OpenGLContext& ctx)
+                    : OpenGLShaderProgram (ctx)
                 {
-                    prog.addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
+                    addVertexShader (OpenGLHelpers::translateVertexShaderToV3 (
                         "attribute " JUCE_HIGHP " vec2 position;"
                         "uniform " JUCE_HIGHP " vec2 screenSize;"
                         "uniform " JUCE_HIGHP " float textureBounds[4];"
@@ -985,7 +1588,7 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
                           "texturePos = vec2 (texturePos.x, vOffsetAndScale.x + vOffsetAndScale.y * texturePos.y);"
                         "}"));
 
-                    prog.addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
+                    addFragmentShader (OpenGLHelpers::translateFragmentShaderToV3 (
                         "uniform sampler2D imageTexture;"
                         "varying " JUCE_HIGHP " vec2 texturePos;"
                         "void main()"
@@ -993,13 +1596,13 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
                           "gl_FragColor = texture2D (imageTexture, texturePos);"
                         "}"));
 
-                    prog.link();
+                    link();
                 }
             };
 
             struct Params
             {
-                Params (OpenGLShaderProgram& prog)
+                explicit Params (OpenGLShaderProgram& prog)
                     : positionAttribute (prog, "position"),
                       screenSize (prog, "screenSize"),
                       imageTexture (prog, "imageTexture"),
@@ -1022,36 +1625,41 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
                 OpenGLShaderProgram::Uniform screenSize, imageTexture, textureBounds, vOffsetAndScale;
             };
 
-            OpenGLShaderProgram program;
-            ProgramBuilder builder;
+            BuiltProgram program;
             Params params;
         };
 
-        const GLshort left   = (GLshort) targetClipArea.getX();
-        const GLshort top    = (GLshort) targetClipArea.getY();
-        const GLshort right  = (GLshort) targetClipArea.getRight();
-        const GLshort bottom = (GLshort) targetClipArea.getBottom();
+        auto left   = (GLshort) targetClipArea.getX();
+        auto top    = (GLshort) targetClipArea.getY();
+        auto right  = (GLshort) targetClipArea.getRight();
+        auto bottom = (GLshort) targetClipArea.getBottom();
         const GLshort vertices[] = { left, bottom, right, bottom, left, top, right, top };
 
-        const OverlayShaderProgram& program = OverlayShaderProgram::select (*this);
+        GLint oldProgram{};
+        glGetIntegerv (GL_CURRENT_PROGRAM, &oldProgram);
+
+        const ScopeGuard bindPreviousProgram { [&] { extensions.glUseProgram ((GLuint) oldProgram); } };
+
+        auto& program = OverlayShaderProgram::select (*this);
         program.params.set ((float) contextWidth, (float) contextHeight, anchorPosAndTextureSize.toFloat(), flippedVertically);
 
-        GLuint vertexBuffer = 0;
-        extensions.glGenBuffers (1, &vertexBuffer);
-        extensions.glBindBuffer (GL_ARRAY_BUFFER, vertexBuffer);
+        OpenGLRendering::SavedBinding<OpenGLRendering::TraitsArrayBuffer> savedArrayBuffer;
         extensions.glBufferData (GL_ARRAY_BUFFER, sizeof (vertices), vertices, GL_STATIC_DRAW);
 
-        const GLuint index = (GLuint) program.params.positionAttribute.attributeID;
-        extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, 0);
+        auto index = (GLuint) program.params.positionAttribute.attributeID;
+        extensions.glVertexAttribPointer (index, 2, GL_SHORT, GL_FALSE, 4, nullptr);
         extensions.glEnableVertexAttribArray (index);
         JUCE_CHECK_OPENGL_ERROR
 
-        glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
-
-        extensions.glBindBuffer (GL_ARRAY_BUFFER, 0);
-        extensions.glUseProgram (0);
-        extensions.glDisableVertexAttribArray (index);
-        extensions.glDeleteBuffers (1, &vertexBuffer);
+        if (extensions.glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        {
+            glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
+            extensions.glDisableVertexAttribArray (index);
+        }
+        else
+        {
+            clearGLError();
+        }
     }
     else
     {
@@ -1062,30 +1670,56 @@ void OpenGLContext::copyTexture (const Rectangle<int>& targetClipArea,
 }
 
 #if JUCE_ANDROID
-EGLDisplay OpenGLContext::NativeContext::display = EGL_NO_DISPLAY;
-EGLDisplay OpenGLContext::NativeContext::config;
 
-void OpenGLContext::NativeContext::surfaceCreated (jobject holder)
+void OpenGLContext::NativeContext::surfaceCreated (LocalRef<jobject>)
 {
-    ignoreUnused (holder);
-
-    if (juceContext != nullptr)
     {
-        if (OpenGLContext::CachedImage* cachedImage = juceContext->getCachedImage())
-            cachedImage->resume();
+        const std::lock_guard lock { nativeHandleMutex };
 
-        juceContext->triggerRepaint();
+        jassert (hasInitialised);
+
+        // has the context already attached?
+        jassert (surface.get() == EGL_NO_SURFACE && context.get() == EGL_NO_CONTEXT);
+
+        const auto window = getNativeWindow();
+
+        if (window == nullptr)
+        {
+            // failed to get a pointer to the native window so bail out
+            jassertfalse;
+            return;
+        }
+
+        // create the surface
+        surface.reset (eglCreateWindowSurface (display, config, window.get(), nullptr));
+        jassert (surface.get() != EGL_NO_SURFACE);
+
+        // create the OpenGL context
+        EGLint contextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+        context.reset (eglCreateContext (display, config, EGL_NO_CONTEXT, contextAttribs));
+        jassert (context.get() != EGL_NO_CONTEXT);
+    }
+
+    if (auto* cached = CachedImage::get (component))
+    {
+        cached->resume();
+        cached->triggerRepaint();
     }
 }
 
-void OpenGLContext::NativeContext::surfaceDestroyed (jobject holder)
+void OpenGLContext::NativeContext::surfaceDestroyed (LocalRef<jobject>)
 {
-    ignoreUnused (holder);
+    if (auto* cached = CachedImage::get (component))
+        cached->pause();
 
-    // unlike the name suggests this will be called just before the
-    // surface is destroyed. We need to pause the render thread.
-    if (juceContext != nullptr)
-        if (OpenGLContext::CachedImage* cachedImage = juceContext->getCachedImage())
-            cachedImage->pause();
+    {
+        const std::lock_guard lock { nativeHandleMutex };
+
+        context.reset (EGL_NO_CONTEXT);
+        surface.reset (EGL_NO_SURFACE);
+    }
 }
+
 #endif
+
+} // namespace juce

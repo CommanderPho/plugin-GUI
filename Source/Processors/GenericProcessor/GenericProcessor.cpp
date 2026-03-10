@@ -1,1234 +1,2153 @@
 /*
-	------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-	This file is part of the Open Ephys GUI
-	Copyright (C) 2016 Open Ephys
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
 
-	------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-	This program is free software: you can redistribute it and/or modify
-	it under the terms of the GNU General Public License as published by
-	the Free Software Foundation, either version 3 of the License, or
-	(at your option) any later version.
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
 
-	This program is distributed in the hope that it will be useful,
-	but WITHOUT ANY WARRANTY; without even the implied warranty of
-	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-	GNU General Public License for more details.
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
 
-	You should have received a copy of the GNU General Public License
-	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-	*/
+*/
+
 #include "GenericProcessor.h"
-#include "../../UI/UIComponent.h"
+
 #include "../../AccessClass.h"
+#include "../../Processors/ProcessorGraph/ProcessorGraph.h"
 #include "../../Utils/Utils.h"
+#include "../Editors/GenericEditor.h"
+
+#include "../Settings/ConfigurationObject.h"
+#include "../Settings/DataStream.h"
+#include "../Settings/DeviceInfo.h"
+#include "../Settings/ProcessorInfo.h"
+
+#include "../Splitter/Splitter.h"
+
+#include "../Merger/Merger.h"
+
+#include "../Events/Event.h"
+#include "../Events/Spike.h"
+
+#include "../MessageCenter/MessageCenter.h"
 
 #include <exception>
 
+#define MS_FROM_START Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - start) * 1000
 
-const String GenericProcessor::m_unusedNameString("xxx-UNUSED-OPEN-EPHYS-xxx");
-
-GenericProcessor::GenericProcessor(const String& name)
-	: sourceNode(nullptr)
-	, destNode(nullptr)
-	, isEnabled(true)
-	, wasConnected(false)
-	, nextAvailableChannel(0)
-	, saveOrder(-1)
-	, loadOrder(-1)
-	, currentChannel(-1)
-	, editor(nullptr)
-	, parametersAsXml(nullptr)
-	, sendSampleCount(true)
-	, m_processorType(PROCESSOR_TYPE_UTILITY)
-	, m_name(name)
-	, m_isParamsWereLoaded(false)
+LatencyMeter::LatencyMeter (GenericProcessor* processor_)
+    : processor (processor_),
+      counter (0)
 {
-	settings.numInputs = settings.numOutputs = 0;
-	m_lastProcessTime = Time::getHighResolutionTicks();
 }
 
+void LatencyMeter::update (const Array<const DataStream*>& dataStreams)
+{
+    std::lock_guard<std::mutex> lock (latencyMutex); // Lock to ensure thread-safe modification
+    latencies.clear();
+
+    for (auto dataStream : dataStreams)
+    {
+        uint16 streamId = dataStream->getStreamId();
+        latencies[streamId] = std::vector<int> (10, 0); // Initialize with 10 zeros
+    }
+}
+
+void LatencyMeter::setLatestLatency (std::map<uint16, juce::int64>& processStartTimes, bool headlessMode)
+{
+    if (counter % 10 == 0) // update latency estimate every 10 process blocks
+    {
+        auto currentTime = juce::Time::getHighResolutionTicks();
+
+        for (auto& entry : processStartTimes)
+        {
+            latencies[entry.first].emplace_back (static_cast<int> (currentTime - entry.second));
+            if (latencies[entry.first].size() > 10)
+                latencies[entry.first].erase (latencies[entry.first].begin()); // Keep the size to 10
+        }
+
+        if (counter % 50 == 0) // compute mean latency every 50 process blocks
+        {
+            for (auto& entry : processStartTimes)
+            {
+                float totalLatency = 0.0f;
+
+                for (auto latency : latencies[entry.first])
+                    totalLatency += static_cast<float> (latency);
+
+                totalLatency = (totalLatency / 10.0f) / static_cast<float> (juce::Time::getHighResolutionTicksPerSecond()) * 1000.0f;
+
+                if (! headlessMode)
+                    processor->getEditor()->setMeanLatencyMs (entry.first, totalLatency);
+
+                // Store the latest total latency in a thread-safe manner
+                {
+                    std::lock_guard<std::mutex> lock (latencyMutex);
+                    latestLatencies[entry.first] = totalLatency;
+                }
+            }
+        }
+    }
+
+    counter++;
+}
+
+float LatencyMeter::getLatestLatency (uint16 key)
+{
+    std::lock_guard<std::mutex> lock (latencyMutex);
+    auto it = latestLatencies.find (key);
+    if (it != latestLatencies.end())
+        return it->second;
+    return 0.0f;
+}
+
+const String GenericProcessor::m_unusedNameString ("xxx-UNUSED-OPEN-EPHYS-xxx");
+
+std::map<int, std::vector<ProcessorAction*>> GenericProcessor::undoableActions;
+
+GenericProcessor::GenericProcessor (const String& name, bool headlessMode_)
+    : GenericProcessorBase (name),
+      ParameterOwner (ParameterOwner::Type::OTHER),
+      headlessMode (headlessMode_),
+      sourceNode (nullptr),
+      destNode (nullptr),
+      isEnabled (true),
+      wasConnected (false),
+      nextAvailableChannel (0),
+      saveOrder (-1),
+      loadOrder (-1),
+      currentChannel (-1),
+      editor (nullptr),
+      parametersAsXml (nullptr),
+      ttlEventChannel (nullptr),
+      sendSampleCount (true),
+      m_name (name),
+      m_paramsWereLoaded (false)
+
+{
+    latencyMeter = std::make_unique<LatencyMeter> (this);
+}
 
 GenericProcessor::~GenericProcessor()
 {
-}
+    editor.reset(); // remove parameter editors before parameters
 
+    dataStreamParameters.clear (true);
+    parametersAsXml = nullptr;
+}
 
 AudioProcessorEditor* GenericProcessor::createEditor()
 {
-	editor = new GenericEditor(this, true);
-	return editor;
+    editor = std::make_unique<GenericEditor> (this);
+
+    return editor.get();
 }
 
-
-void GenericProcessor::setNodeId(int id)
+void GenericProcessor::setNodeId (int id)
 {
-	nodeId = id;
+    nodeId = id;
 
-	if (editor != 0)
-	{
-		editor->updateName();
-	}
+    if (editor != nullptr)
+    {
+        editor->updateName();
+    }
 }
 
-
-Parameter* GenericProcessor::getParameterByName(String name)
+const String GenericProcessor::getName() const
 {
-	const int numParameters = getNumParameters();
-	// doesn't work
-	for (int i = 0; i < numParameters; ++i)
-	{
-		const auto parameter = parameters[i];
-		const String parameterName = parameter->getName();
-
-		if (parameterName.compare(name) == 0) // fails at this point
-			return parameter;//parameters.getReference(i);
-	}
-
-	Parameter* nullParam = new Parameter("VOID", false, -1);
-
-	return nullParam;
+    return m_name;
 }
 
-
-Parameter* GenericProcessor::getParameterObject(int parameterIndex) const
+Parameter* GenericProcessor::getStreamParameter (const String& name)
 {
-	return parameters[parameterIndex];
+    for (auto param : dataStreamParameters)
+    {
+        if (param->getName().equalsIgnoreCase (name))
+            return param;
+    }
+
+    LOGE ("Could not find parameter named ", name);
+
+    return nullptr;
 }
 
-
-void GenericProcessor::setParameter(int parameterIndex, float newValue)
+Array<Parameter*> GenericProcessor::getParameters (uint16 streamId)
 {
-	editor->updateParameterButtons(parameterIndex);
-	LOGD("Setting parameter");
+    Array<Parameter*> params;
 
-	if (currentChannel >= 0)
-		parameters[parameterIndex]->setValue(newValue, currentChannel);
+    if (getDataStream (streamId) != nullptr)
+    {
+        params = getDataStream (streamId)->getParameters();
+    }
+
+    return params;
 }
 
-
-const String GenericProcessor::getParameterName(int parameterIndex)
+Array<Parameter*> GenericProcessor::getParameters (EventChannel* eventChannel)
 {
-	return parameters[parameterIndex]->getName();
+    Array<Parameter*> params;
+
+    if (eventChannel != nullptr)
+        params = eventChannel->getParameters();
+
+    return params;
 }
 
-
-const String GenericProcessor::getParameterText(int parameterIndex)
+Array<Parameter*> GenericProcessor::getParameters (ContinuousChannel* continuousChannel)
 {
-	return parameters[parameterIndex]->getDescription();
+    Array<Parameter*> params;
+
+    if (continuousChannel != nullptr)
+        params = continuousChannel->getParameters();
+
+    return params;
 }
 
-
-var GenericProcessor::getParameterVar(int parameterIndex, int parameterChannel)
+Array<Parameter*> GenericProcessor::getParameters (SpikeChannel* spikeChannel)
 {
-	const auto parameter = parameters[parameterIndex];
-	return parameter->operator[] (parameterChannel);
+    Array<Parameter*> params;
+
+    if (spikeChannel != nullptr)
+        params = spikeChannel->getParameters();
+
+    return params;
 }
 
-
-void GenericProcessor::prepareToPlay(double sampleRate_, int estimatedSamplesPerBlock)
+void GenericProcessor::addBooleanParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    bool defaultValue,
+    bool deactivateDuringAcquisition)
 {
+    BooleanParameter* p = new BooleanParameter (
+        scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+        scope,
+        name,
+        displayName,
+        description,
+        defaultValue,
+        deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
 }
 
-
-void GenericProcessor::releaseResources()
+void GenericProcessor::addCategoricalParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    Array<String> categories,
+    int defaultIndex,
+    bool deactivateDuringAcquisition)
 {
-	// use the disable() function instead
-	// releaseResources() is called by Juce at unpredictable times
-	// disable() is only called by the ProcessorGraph at the end of acquisition
+    CategoricalParameter* p = new CategoricalParameter (
+        scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+        scope,
+        name,
+        displayName,
+        description,
+        categories,
+        defaultIndex,
+        deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
 }
 
-
-int GenericProcessor::getNextChannel(bool increment)
+void GenericProcessor::addIntParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    int defaultValue,
+    int minValue,
+    int maxValue,
+    bool deactivateDuringAcquisition)
 {
-	int chan = nextAvailableChannel;
+    IntParameter* p =
+        new IntParameter (
+            scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+            scope,
+            name,
+            displayName,
+            description,
+            defaultValue,
+            minValue,
+            maxValue,
+            deactivateDuringAcquisition);
 
-	LOGDD("Next channel: ", chan, ", num inputs: ", getNumInputs());
-
-	if (increment)
-		nextAvailableChannel++;
-
-	if (chan < getNumInputs())
-		return chan;
-	else
-		return -1;
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
 }
 
+void GenericProcessor::addStringParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    String defaultValue,
+    bool deactivateDuringAcquisition)
+{
+    StringParameter* p =
+        new StringParameter (
+            scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+            scope,
+            name,
+            displayName,
+            description,
+            defaultValue,
+            deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addFloatParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    const String& unit,
+    float defaultValue,
+    float minValue,
+    float maxValue,
+    float stepSize,
+    bool deactivateDuringAcquisition)
+{
+    FloatParameter* p =
+        new FloatParameter (
+            scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+            scope,
+            name,
+            displayName,
+            description,
+            unit,
+            defaultValue,
+            minValue,
+            maxValue,
+            stepSize,
+            deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addMaskChannelsParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    bool deactivateDuringAcquisition)
+{
+    Array<var> defaultValue;
+
+    MaskChannelsParameter* p =
+        new MaskChannelsParameter (
+            scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+            scope,
+            name,
+            displayName,
+            description,
+            deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addSelectedChannelsParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    int maxSelectedChannels,
+    bool deactivateDuringAcquisition)
+{
+    Array<var> defaultValue;
+
+    SelectedChannelsParameter* p =
+        new SelectedChannelsParameter (
+            scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+            scope,
+            name,
+            displayName,
+            description,
+            defaultValue,
+            maxSelectedChannels,
+            deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addPathParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    const File& defaultValue,
+    const StringArray& validFileExtensions,
+    bool isDirectory,
+    bool isRequired,
+    bool deactivateDuringAcquisition)
+{
+    PathParameter* p =
+        new PathParameter (this,
+                           scope,
+                           name,
+                           displayName,
+                           description,
+                           defaultValue,
+                           validFileExtensions,
+                           isDirectory,
+                           isRequired,
+                           deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addSelectedStreamParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    Array<String> streamNames,
+    const int defaultIndex,
+    bool syncWithStreamSelector,
+    bool deactivateDuringAcquisition)
+{
+    SelectedStreamParameter* p =
+        new SelectedStreamParameter (this,
+                                     scope,
+                                     name,
+                                     displayName,
+                                     description,
+                                     streamNames,
+                                     defaultIndex,
+                                     syncWithStreamSelector,
+                                     deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addTimeParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    const String& defaultValue,
+    bool deactivateDuringAcquisition)
+{
+    TimeParameter* p =
+        new TimeParameter (this,
+                           scope,
+                           name,
+                           displayName,
+                           description,
+                           defaultValue,
+                           deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addNotificationParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    bool deactivateDuringAcquisition)
+{
+    NotificationParameter* p = new NotificationParameter (
+        scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+        scope,
+        name,
+        displayName,
+        description,
+        deactivateDuringAcquisition);
+
+    if (scope == Parameter::PROCESSOR_SCOPE)
+        addParameter (p);
+    else if (scope == Parameter::STREAM_SCOPE)
+        dataStreamParameters.add (p);
+}
+
+void GenericProcessor::addTtlLineParameter (
+    Parameter::ParameterScope scope,
+    const String& name,
+    const String& displayName,
+    const String& description,
+    int maxTtlLines,
+    bool syncMode,
+    bool canSelectNone,
+    bool deactivateDuringAcquisition)
+{
+    TtlLineParameter* p = new TtlLineParameter (
+        scope == Parameter::PROCESSOR_SCOPE ? this : nullptr,
+        scope,
+        name,
+        displayName,
+        description,
+        maxTtlLines,
+        syncMode,
+        canSelectNone,
+        deactivateDuringAcquisition);
+
+    dataStreamParameters.add (p);
+}
+
+void GenericProcessor::parameterChangeRequest (Parameter* param)
+{
+    currentParameter = param;
+
+    setParameter (-1, 0.0f);
+
+    if (! headlessMode
+        && dataStreams.size() > 0)
+    {
+        if (param->getType() == Parameter::ParameterType::SELECTED_STREAM_PARAM
+            && ((SelectedStreamParameter*) param)->shouldSyncWithStreamSelector())
+        {
+            uint16 streamId = dataStreams[param->getValue()]->getStreamId();
+            getEditor()->updateSelectedStream (streamId);
+        }
+        else if (param->getName() == "enable_stream" && param->getStreamId() > 0)
+        {
+            getEditor()->streamEnabledStateChanged (param->getStreamId(), (bool) param->getValue());
+        }
+    }
+}
+
+void GenericProcessor::setParameter (int parameterIndex, float newValue)
+{
+    if (currentParameter != nullptr)
+    {
+        currentParameter->updateValue();
+        currentParameter->logValueChange();
+        parameterValueChanged (currentParameter);
+    }
+}
+
+int GenericProcessor::getNextChannel (bool increment)
+{
+    int chan = nextAvailableChannel;
+
+    if (increment)
+        nextAvailableChannel++;
+
+    if (chan < getNumInputs())
+        return chan;
+    else
+        return -1;
+}
 
 void GenericProcessor::resetConnections()
 {
-	nextAvailableChannel = 0;
+    nextAvailableChannel = 0;
 
-	wasConnected = false;
+    wasConnected = false;
 }
 
-
-void GenericProcessor::setSourceNode(GenericProcessor* sn)
+void GenericProcessor::setSourceNode (GenericProcessor* sn)
 {
     if (this->isMerger())
-        setMergerSourceNode(sn);
+    {
+        setMergerSourceNode (sn);
+    }
     else
+    {
         sourceNode = sn;
+    }
 }
 
-
-void GenericProcessor::setDestNode(GenericProcessor* dn)
+void GenericProcessor::setDestNode (GenericProcessor* dn)
 {
-	
     if (isSplitter())
     {
-        setSplitterDestNode(dn);
+        setSplitterDestNode (dn);
     }
     else
     {
         destNode = dn;
     }
-
 }
-
 
 void GenericProcessor::clearSettings()
 {
-	LOGDD("Generic processor clearing settings.");
+    LOGDD ("Clearing settings for ", getName());
 
-	settings.originalSource = nullptr;
-	settings.numInputs = 0;
-	settings.numOutputs = 0;
+    // Clear all continuous channels. No need to keep local channels around.
+    continuousChannels.clear();
 
-//LOGDD("Record status size = ", recordStatus.size());
+    // Clear all event channels. No need to keep local channels around.
+    eventChannels.clear();
 
-	if (m_recordStatus.size() < dataChannelArray.size())
-		m_recordStatus.resize(dataChannelArray.size());
+    Array<SpikeChannel*> spikeChannelsToKeep;
 
-	if (m_monitorStatus.size() < dataChannelArray.size())
-		m_monitorStatus.resize(dataChannelArray.size());
+    for (auto obj : spikeChannels)
+    {
+        if (! obj->isLocal())
+            delete obj;
+        else
+            spikeChannelsToKeep.add (obj);
+    }
 
-	for (int i = 0; i < dataChannelArray.size(); ++i)
-	{
-//LOGDD(channels[i]->getRecordState());
-		m_recordStatus.set(i, dataChannelArray[i]->getRecordState());
-		m_monitorStatus.set(i, dataChannelArray[i]->isMonitored());
-	}
+    spikeChannels.clearQuick (false);
+    spikeChannels.addArray (spikeChannelsToKeep);
 
-    // clear channel arrays
-	dataChannelArray.clear();
-	eventChannelArray.clear();
-	spikeChannelArray.clear();
-	configurationObjectArray.clear();
-    
-	clearChannelCreationCounts();
+    Array<ConfigurationObject*> configurationObjectsToKeep;
+
+    for (auto obj : configurationObjects)
+    {
+        if (! obj->isLocal())
+            delete obj;
+        else
+            configurationObjectsToKeep.add (obj);
+    }
+
+    configurationObjects.clearQuick (false);
+    configurationObjects.addArray (configurationObjectsToKeep);
+
+    Array<DataStream*> dataStreamsToDelete;
+    savedDataStreamParameters.clear();
+
+    for (auto obj : dataStreams)
+    {
+        if (! obj->isLocal())
+        {
+            savedDataStreamParameters.add (new ParameterCollection());
+
+            savedDataStreamParameters.getLast()->copyParametersFrom (obj);
+
+            dataStreamsToDelete.add (obj);
+        }
+    }
+
+    for (auto obj : dataStreamsToDelete)
+        dataStreams.removeObject (obj, true);
+
+    ttlEventChannel = nullptr;
+
+    startTimestampsForBlock.clear();
+    startSamplesForBlock.clear();
+    syncStreamIds.clear();
+    numSamplesInBlock.clear();
+    processStartTimes.clear();
 }
 
+void GenericProcessor::setStreamEnabled (uint16 streamId, bool isEnabled)
+{
+    getDataStream (streamId)->getParameter ("enable_stream")->setNextValue (isEnabled);
+}
+
+int GenericProcessor::findMatchingStreamParameters (DataStream* stream)
+{
+    for (int i = 0; i < savedDataStreamParameters.size(); i++)
+    {
+        ParameterCollection* params = savedDataStreamParameters[i];
+
+        // matching ID --> perfect match
+        if (params->owner.streamId == stream->getStreamId())
+        {
+            return i;
+        }
+    }
+
+    for (int i = 0; i < savedDataStreamParameters.size(); i++)
+    {
+        ParameterCollection* params = savedDataStreamParameters[i];
+
+        // matching name --> this is a good sign
+        if (params->owner.name.equalsIgnoreCase (stream->getName()))
+        {
+            bool betterMatch = false;
+
+            for (auto otherStream : dataStreams)
+            {
+                if (otherStream != stream && params->owner.streamId == otherStream->getStreamId())
+                {
+                    betterMatch = true;
+                }
+            }
+
+            if (! betterMatch)
+            {
+                return i;
+            }
+            else
+                continue;
+        }
+    }
+
+    for (int i = 0; i < savedDataStreamParameters.size(); i++)
+    {
+        ParameterCollection* params = savedDataStreamParameters[i];
+
+        if (! stream->hasDevice())
+            continue;
+
+        // matching name --> this is a good sign
+        if (params->owner.deviceName.equalsIgnoreCase (stream->device->getName()))
+        {
+            bool betterMatch = false;
+
+            for (auto otherStream : dataStreams)
+            {
+                if (otherStream != stream && params->owner.name.equalsIgnoreCase (otherStream->getName()))
+                {
+                    betterMatch = true;
+                }
+            }
+
+            if (! betterMatch)
+            {
+                return i;
+            }
+            else
+                continue;
+        }
+    }
+
+    int candidate = -1;
+
+    for (int i = 0; i < savedDataStreamParameters.size(); i++)
+    {
+        ParameterCollection* params = savedDataStreamParameters[i];
+
+        // matching channels and sample rate --> this is pretty good
+        if (params->owner.sample_rate == stream->getSampleRate() && params->owner.channel_count == stream->getChannelCount())
+        {
+            bool betterMatch = false;
+
+            for (auto otherStream : dataStreams)
+            {
+                if (otherStream != stream && otherStream->getName().equalsIgnoreCase (params->owner.name))
+                {
+                    betterMatch = true;
+                }
+            }
+
+            if (! betterMatch)
+            {
+                return i;
+            }
+            else
+                continue;
+        }
+    }
+
+    for (int i = 0; i < savedDataStreamParameters.size(); i++)
+    {
+        ParameterCollection* params = savedDataStreamParameters[i];
+
+        // only sample rate match --> still use it
+        if (params->owner.sample_rate == stream->getSampleRate())
+        {
+            bool betterMatch = false;
+
+            for (auto otherStream : dataStreams)
+            {
+                if (otherStream != stream && params->owner.sample_rate == otherStream->getSampleRate() && params->owner.channel_count == otherStream->getChannelCount())
+                {
+                    betterMatch = true;
+                }
+            }
+
+            if (! betterMatch)
+            {
+                return i;
+            }
+            else
+                continue;
+        }
+    }
+
+    // no match found
+    return -1;
+}
+
+int GenericProcessor::copyDataStreamSettings (const DataStream* stream, int continuousChannelGlobalIndex)
+{
+    if (false)
+    {
+        std::cout << getName() << " " << getNodeId() << std::endl;
+        std::cout << "Copying stream " << stream->getName() << ":" << std::endl;
+        std::cout << "  Source Node ID: " << stream->getSourceNodeId() << std::endl;
+        std::cout << "  Source Node Name: " << stream->getSourceNodeName() << std::endl;
+        std::cout << "  Last Node ID: " << stream->getNodeId() << std::endl;
+        std::cout << "  Last Node Name: " << stream->getNodeName() << std::endl;
+        std::cout << "  Name: " << stream->getName() << std::endl;
+        std::cout << "  Stream ID: " << stream->getStreamId() << std::endl;
+        std::cout << "  Sample rate: " << stream->getSampleRate() << std::endl;
+        std::cout << "  Channel count: " << stream->getChannelCount() << std::endl;
+        std::cout << "  " << std::endl;
+    }
+
+    dataStreams.add (new DataStream (*stream));
+
+    dataStreams.getLast()->clearChannels();
+    dataStreams.getLast()->addProcessor (this);
+
+    for (auto continuousChannel : stream->getContinuousChannels())
+    {
+        if (false)
+        {
+            std::cout << "Copying continuous channel: " << std::endl;
+            std::cout << "  Source Node ID: " << continuousChannel->getSourceNodeId() << std::endl;
+            std::cout << "  Source Node Name: " << continuousChannel->getSourceNodeName() << std::endl;
+            std::cout << "  Last Node ID: " << continuousChannel->getNodeId() << std::endl;
+            std::cout << "  Last Node Name: " << continuousChannel->getNodeName() << std::endl;
+            std::cout << "  Name: " << continuousChannel->getName() << std::endl;
+            std::cout << "  Stream ID: " << continuousChannel->getStreamId() << std::endl;
+            std::cout << "  Sample rate: " << continuousChannel->getSampleRate() << std::endl;
+        }
+
+        continuousChannels.add (new ContinuousChannel (*continuousChannel));
+        continuousChannels.getLast()->addProcessor (this);
+        continuousChannels.getLast()->setDataStream (dataStreams.getLast(), true);
+        continuousChannels.getLast()->setGlobalIndex (continuousChannelGlobalIndex++);
+    }
+
+    for (auto eventChannel : stream->getEventChannels())
+    {
+        if (false)
+        {
+            std::cout << "Copying event channel: " << std::endl;
+            std::cout << "  Source Node ID: " << eventChannel->getSourceNodeId() << std::endl;
+            std::cout << "  Source Node Name: " << eventChannel->getSourceNodeName() << std::endl;
+            std::cout << "  Last Node ID: " << eventChannel->getNodeId() << std::endl;
+            std::cout << "  Last Node Name: " << eventChannel->getNodeName() << std::endl;
+            std::cout << "  Name: " << eventChannel->getName() << std::endl;
+            std::cout << "  ID: " << eventChannel->getStreamId() << std::endl;
+            std::cout << "  Sample rate: " << eventChannel->getSampleRate() << std::endl;
+        }
+
+        eventChannels.add (new EventChannel (*eventChannel));
+        eventChannels.getLast()->addProcessor (this);
+        eventChannels.getLast()->setDataStream (dataStreams.getLast(), true);
+    }
+
+    for (auto spikeChannel : stream->getSpikeChannels())
+    {
+        if (false)
+        {
+            std::cout << "Copying spike channel: " << std::endl;
+            std::cout << "  Source Node ID: " << spikeChannel->getSourceNodeId() << std::endl;
+            std::cout << "  Source Node Name: " << spikeChannel->getSourceNodeName() << std::endl;
+            std::cout << "  Last Node ID: " << spikeChannel->getNodeId() << std::endl;
+            std::cout << "  Last Node Name: " << spikeChannel->getNodeName() << std::endl;
+            std::cout << "  Name: " << spikeChannel->getName() << std::endl;
+            std::cout << "  ID: " << spikeChannel->getStreamId() << std::endl;
+            std::cout << "  Sample rate: " << spikeChannel->getSampleRate() << std::endl;
+        }
+
+        spikeChannels.add (new SpikeChannel (*spikeChannel));
+        spikeChannels.getLast()->addProcessor (this);
+        spikeChannels.getLast()->setDataStream (dataStreams.getLast(), true);
+    }
+
+    return continuousChannelGlobalIndex;
+}
+
+void GenericProcessor::updateDisplayName (String name)
+{
+    m_name = name;
+}
 
 void GenericProcessor::update()
 {
-	LOGD(getName(), " updating settings.");
+    LOGD ("Updating settings for ", getName(), " (", getNodeId(), ")");
 
-	// ---- RESET EVERYTHING ---- ///
-	clearSettings();
-    
-    if (!isMerger())
+    int64 start = Time::getHighResolutionTicks();
+
+    clearSettings();
+
+    if (! isMerger()) // only has one source
     {
-
-        if (sourceNode != nullptr) // copy settings from source node
+        if (sourceNode != nullptr && ! sourceNode->isEmpty())
         {
-            // everything is inherited except numOutputs
-            settings = sourceNode->settings;
-            settings.numInputs = settings.numOutputs;
-            settings.numOutputs = settings.numInputs;
+            int continuousChannelGlobalIndex = 0;
 
-            for (int i = 0; i < sourceNode->dataChannelArray.size(); ++i)
+            // copy settings from source node
+            messageChannel.reset();
+            messageChannel = std::make_unique<EventChannel> (*sourceNode->getMessageChannel());
+            messageChannel->addProcessor (this);
+            messageChannel->setDataStream (AccessClass::getMessageCenter()->getMessageStream());
+
+            if (sourceNode->isSplitter())
             {
-                DataChannel* sourceChan = sourceNode->dataChannelArray[i];
-                DataChannel* ch = new DataChannel(*sourceChan);
+                Splitter* splitter = (Splitter*) sourceNode;
 
-
-                if (i < m_recordStatus.size())
+                for (auto stream : splitter->getStreamsForDestNode (this))
                 {
-                    ch->setRecordState(m_recordStatus[i]);
-                    ch->setMonitored(m_monitorStatus[i]);
+                    continuousChannelGlobalIndex = copyDataStreamSettings (stream, continuousChannelGlobalIndex);
+
+                    if (splitter->getDestNode (0) == this)
+                    {
+                        dataStreams.getLast()->setName (stream->getName() + "-A");
+                    }
+                    else
+                    {
+                        dataStreams.getLast()->setName (stream->getName() + "-B");
+                    }
                 }
-
-                ch->addToHistoricString(getName());
-                dataChannelArray.add(ch);
             }
-
-            for (int i = 0; i < sourceNode->eventChannelArray.size(); ++i)
+            else
             {
-                EventChannel* sourceChan = sourceNode->eventChannelArray[i];
-                EventChannel* ch = new EventChannel(*sourceChan);
-                ch->eventMetaDataLock = true;
-                eventChannelArray.add(ch);
+                for (auto stream : sourceNode->getStreamsForDestNode (this))
+                {
+                    continuousChannelGlobalIndex = copyDataStreamSettings (stream, continuousChannelGlobalIndex);
+                }
             }
-            for (int i = 0; i < sourceNode->spikeChannelArray.size(); ++i)
-            {
-                SpikeChannel* sourceChan = sourceNode->spikeChannelArray[i];
-                SpikeChannel* ch = new SpikeChannel(*sourceChan);
-                ch->eventMetaDataLock = true;
-                spikeChannelArray.add(ch);
 
-            }
-            for (int i = 0; i < sourceNode->configurationObjectArray.size(); ++i)
+            for (auto configurationObject : sourceNode->configurationObjects)
             {
-                ConfigurationObject* sourceChan = sourceNode->configurationObjectArray[i];
-                ConfigurationObject* ch = new ConfigurationObject(*sourceChan);
-                configurationObjectArray.add(ch);
+                configurationObjects.add (new ConfigurationObject (*configurationObject));
             }
+
+            isEnabled = sourceNode->isEnabled;
+
+            if (continuousChannelGlobalIndex == 0)
+                isEnabled = false;
         }
-        else // generate new settings
+        else if (! isEmpty())
         {
+            const EventChannel* originalChannel = AccessClass::getMessageCenter()->getMessageChannel();
+            EventChannel* newChannel = new EventChannel (*originalChannel);
+            messageChannel.reset (newChannel);
+            messageChannel->addProcessor (this);
+            messageChannel->setDataStream (AccessClass::getMessageCenter()->getMessageStream());
 
-            createDataChannels(); //Only sources can create data channels
-            settings.numOutputs = dataChannelArray.size();
-			LOGD(getName(), " setting num outputs to ", settings.numOutputs);
+            // If Source call updateSettings immediately
+            if (isSource())
+                updateSettings();
+            else
+                isEnabled = false;
 
-            for (int i = 0; i < dataChannelArray.size(); i++)
-            {
-                if (i < m_recordStatus.size())
-                {
-                    dataChannelArray[i]->setRecordState(m_recordStatus[i]);
-                    dataChannelArray[i]->setMonitored(m_monitorStatus[i]);
-                }
-                else if (isSource())
-                {
-                    dataChannelArray[i]->setRecordState(true);
-                }
-            }
+            LOGD (getNodeId(), " connected to Message Center");
         }
-
-        //Any processor, not only sources, can add new event and spike channels. It's best to do it in their dedicated methods
-        createEventChannels();
-        createSpikeChannels();
-        createConfigurationObjects();
-        
+    }
+    else
+    {
+        updateSettings(); // only for Merger
     }
 
-	//if (this->isSink())
-	//{
-	//	settings.numOutputs = 0;
-	//}
+    updateChannelIndexMaps();
 
-	updateSettings(); // allow processors to change custom settings
+    LOGD ("    Copied upstream settings in ", MS_FROM_START, " milliseconds");
 
-	updateChannelIndexes();
+    /// UPDATE PROCESSOR PARAMETERS
+    if (! isSource() && numParameters() > 0)
+    {
+        for (auto param : getParameters())
+        {
+            if (param->getType() == Parameter::SELECTED_STREAM_PARAM)
+            {
+                Array<String> streamNames;
+                for (auto stream : dataStreams)
+                    streamNames.add (stream->getKey());
+                SelectedStreamParameter* p = (SelectedStreamParameter*) param;
+                p->setStreamNames (streamNames);
+                parameterValueChanged (p);
+            }
+        }
+    }
 
-	m_needsToSendTimestampMessages.clear();
-	m_needsToSendTimestampMessages.insertMultiple(-1, false, getNumSubProcessors());
+    /// UPDATE PARAMETERS FOR STREAMS
+    for (auto stream : dataStreams)
+    {
+        LOGD ("Stream ", stream->getStreamId(), " - ", stream->getName(), " num channels: ", stream->getChannelCount(), " num parameters: ", stream->numParameters());
+        LOGD ("Number of saved params: ", savedDataStreamParameters.size());
 
-	// required for the ProcessorGraph to know the
-	// details of this processor:
-	setPlayConfigDetails(getNumInputs(),  // numIns
-		getNumOutputs(), // numOuts
-		44100.0,         // sampleRate (always 44100 Hz, default audio card rate)
-		128);            // blockSize
+        if (stream->numParameters() == 0)
+        {
+            for (auto param : dataStreamParameters)
+            {
+                if (param->getType() == Parameter::BOOLEAN_PARAM)
+                {
+                    BooleanParameter* p = (BooleanParameter*) param;
+                    stream->addParameter (new BooleanParameter (*p));
+                }
+                else if (param->getType() == Parameter::STRING_PARAM)
+                {
+                    StringParameter* p = (StringParameter*) param;
+                    stream->addParameter (new StringParameter (*p));
+                }
+                else if (param->getType() == Parameter::INT_PARAM)
+                {
+                    IntParameter* p = (IntParameter*) param;
+                    stream->addParameter (new IntParameter (*p));
+                }
+                else if (param->getType() == Parameter::FLOAT_PARAM)
+                {
+                    FloatParameter* p = (FloatParameter*) param;
+                    stream->addParameter (new FloatParameter (*p));
+                }
+                else if (param->getType() == Parameter::CATEGORICAL_PARAM)
+                {
+                    CategoricalParameter* p = (CategoricalParameter*) param;
+                    stream->addParameter (new CategoricalParameter (*p));
+                }
+                else if (param->getType() == Parameter::SELECTED_CHANNELS_PARAM)
+                {
+                    SelectedChannelsParameter* p = (SelectedChannelsParameter*) param;
+                    SelectedChannelsParameter* p2 = new SelectedChannelsParameter (*p);
+                    stream->addParameter (p2);
+                    p2->setChannelCount (stream->getChannelCount());
+                }
+                else if (param->getType() == Parameter::MASK_CHANNELS_PARAM)
+                {
+                    MaskChannelsParameter* p = (MaskChannelsParameter*) param;
+                    MaskChannelsParameter* p2 = new MaskChannelsParameter (*p);
+                    stream->addParameter (p2);
+                    p2->setChannelCount (stream->getChannelCount());
+                }
+                else if (param->getType() == Parameter::PATH_PARAM)
+                {
+                    PathParameter* p = (PathParameter*) param;
+                    stream->addParameter (new PathParameter (*p));
+                }
+                else if (param->getType() == Parameter::SELECTED_STREAM_PARAM)
+                {
+                    SelectedStreamParameter* p = (SelectedStreamParameter*) param;
+                    stream->addParameter (new SelectedStreamParameter (*p));
+                }
+                else if (param->getType() == Parameter::TIME_PARAM)
+                {
+                    TimeParameter* p = (TimeParameter*) param;
+                    stream->addParameter (new TimeParameter (*p));
+                }
+                else if (param->getType() == Parameter::NOTIFICATION_PARAM)
+                {
+                    NotificationParameter* p = (NotificationParameter*) param;
+                    stream->addParameter (new NotificationParameter (*p));
+                }
+                else if (param->getType() == Parameter::TTL_LINE_PARAM)
+                {
+                    TtlLineParameter* p = (TtlLineParameter*) param;
 
-	editor->update(); // allow the editor to update its settings
+                    // If the stream is hardware synchronized, default the sync line to None
+                    if (p->syncModeEnabled() && stream->generatesTimestamps())
+                    {
+                        TtlLineParameter* p2 = new TtlLineParameter (nullptr,
+                                                                     p->getScope(),
+                                                                     p->getName(),
+                                                                     p->getDisplayName(),
+                                                                     p->getDescription(),
+                                                                     p->getMaxAvailableLines(),
+                                                                     true,
+                                                                     true,
+                                                                     p->shouldDeactivateDuringAcquisition());
+                        p2->currentValue = -1;
+                        stream->addParameter (p2);
+                    }
+                    else
+                    {
+                        stream->addParameter (new TtlLineParameter (*p));
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (auto param : dataStreamParameters)
+            {
+                if (param->getType() == Parameter::SELECTED_CHANNELS_PARAM)
+                {
+                    SelectedChannelsParameter* p = (SelectedChannelsParameter*) stream->getParameter (param->getName());
+                    p->setChannelCount (stream->getChannelCount());
+                    LOGD ("GenericProcessor::update() Setting SelectedChannelsParameter channel count for ", stream->getStreamId(), " to ", stream->getChannelCount(), " channels");
+                }
+                else if (param->getType() == Parameter::MASK_CHANNELS_PARAM)
+                {
+                    MaskChannelsParameter* p = (MaskChannelsParameter*) stream->getParameter (param->getName());
+                    p->setChannelCount (stream->getChannelCount());
+                    LOGD ("GenericProcessor::update() Setting MaskChannelsParameter channel count for ", stream->getStreamId(), " to ", stream->getChannelCount(), " channels");
+                }
+            }
+        }
+
+        if (savedDataStreamParameters.size() > 0)
+        {
+            int index = findMatchingStreamParameters (stream);
+
+            if (index > -1)
+            {
+                LOGD ("GenericProcessor::update() Copying savedDataStreamParameters for ", stream->getStreamId());
+                savedDataStreamParameters[index]->copyParametersTo (stream);
+                savedDataStreamParameters.remove (index);
+            }
+        }
+    }
+
+    /// UPDATE PARAMETERS FOR SPIKE CHANNELS
+    for (auto spikeChannel : spikeChannels)
+    {
+        if (spikeChannel->isLocal())
+        {
+            DataStream* similarStream = spikeChannel->findSimilarStream (dataStreams);
+
+            if (similarStream != nullptr)
+            {
+                if (! (*similarStream)["enable_stream"])
+                    continue;
+            }
+
+            spikeChannel->setDataStream (similarStream, true);
+
+            int channelCount = similarStream != nullptr ? similarStream->getChannelCount() : 0;
+
+            for (auto param : spikeChannel->getParameters())
+            {
+                if (param->getType() == Parameter::SELECTED_CHANNELS_PARAM)
+                {
+                    SelectedChannelsParameter* p = (SelectedChannelsParameter*) spikeChannel->getParameter (param->getName());
+
+                    p->setChannelCount (channelCount);
+                }
+            }
+        }
+    }
+
+    LOGG ("    Copied parameters in ", MS_FROM_START, " milliseconds");
+
+    if (! isMerger() && ! isSource())
+        updateSettings(); // allow processors to change custom settings,
+    // including creation of streams / channels and
+    // setting isEnabled variable
+
+    LOGG ("    Updated custom settings in ", MS_FROM_START, " milliseconds");
+
+    updateChannelIndexMaps();
+
+    m_needsToSendTimestampMessages.clear();
+    for (auto stream : getDataStreams())
+        m_needsToSendTimestampMessages[stream->getStreamId()] = true;
+
+    // required for the ProcessorGraph to know the
+    // details of this processor:
+    setPlayConfigDetails (getNumInputs(), // numIns
+                          getNumOutputs(), // numOuts
+                          44100.0, // sampleRate (always 44100 Hz, default audio card rate)
+                          128); // blockSize
+
+    if (editor != nullptr)
+        editor->update (isEnabled); // allow the editor to update its settings
+
+    LOGG ("    TOTAL TIME: ", MS_FROM_START, " milliseconds");
 }
 
-void GenericProcessor::updateChannelIndexes(bool updateNodeID)
+void GenericProcessor::updateChannelIndexMaps()
 {
-	//Recreate the channel indexes
-	dataChannelMap.clear();
-	eventChannelMap.clear();
-	spikeChannelMap.clear();
-	unsigned int nChans;
+    continuousChannelMap.clear();
+    eventChannelMap.clear();
+    spikeChannelMap.clear();
+    dataStreamMap.clear();
 
-	nChans = dataChannelArray.size();
-	for (int i = 0; i < nChans; i++)
-	{
-		DataChannel* channel = dataChannelArray[i];
-		if (updateNodeID)
-		{
-			channel->m_nodeID = nodeId;
-			channel->m_nodeIdx = i;
-			channel->m_currentNodeName = getName();
-			channel->m_currentNodeType = getName(); //Fix when the ability to name individual processors is implemented
-		}
-		uint32 sourceID = getProcessorFullId(channel->getSourceNodeID(), channel->getSubProcessorIdx());
-		dataChannelMap[sourceID][channel->getSourceIndex()] = i;
-	}
-	nChans = eventChannelArray.size();
-	for (int i = 0; i < nChans; i++)
-	{
-		EventChannel* channel = eventChannelArray[i];
-		if (updateNodeID)
-		{
-			channel->m_nodeID = nodeId;
-			channel->m_nodeIdx = i;
-			channel->m_currentNodeName = getName();
-			channel->m_currentNodeType = getName(); //Fix when the ability to name individual processors is implemented
-		}
-		uint32 sourceID = getProcessorFullId(channel->getSourceNodeID(), channel->getSubProcessorIdx());
-		eventChannelMap[sourceID][channel->getSourceIndex()] = i;
-	}
-	nChans = spikeChannelArray.size();
-	for (int i = 0; i < nChans; i++)
-	{
-		SpikeChannel* channel = spikeChannelArray[i];
-		if (updateNodeID)
-		{
-			channel->m_nodeID = nodeId;
-			channel->m_nodeIdx = i;
-			channel->m_currentNodeName = getName();
-			channel->m_currentNodeType = getName(); //Fix when the ability to name individual processors is implemented
-		}
-		uint32 sourceID = getProcessorFullId(channel->getSourceNodeID(), channel->getSubProcessorIdx());
-		spikeChannelMap[sourceID][channel->getSourceIndex()] = i;
-	}
+    if (dataStreams.size() == 0)
+        return;
+
+    for (int i = 0; i < continuousChannels.size(); i++)
+    {
+        ContinuousChannel* chan = continuousChannels[i];
+        chan->setGlobalIndex (i);
+
+        uint16 processorId = chan->getSourceNodeId();
+        uint16 streamId = chan->getStreamId();
+        uint16 localIndex = chan->getLocalIndex();
+
+        continuousChannelMap[processorId][streamId][localIndex] = chan;
+    }
+
+    for (int i = 0; i < eventChannels.size(); i++)
+    {
+        EventChannel* chan = eventChannels[i];
+        chan->setGlobalIndex (i);
+
+        uint16 processorId = chan->getSourceNodeId();
+        uint16 streamId = chan->getStreamId();
+        uint16 localIndex = chan->getLocalIndex();
+
+        eventChannelMap[processorId][streamId][localIndex] = chan;
+    }
+
+    for (int i = 0; i < spikeChannels.size(); i++)
+    {
+        SpikeChannel* chan = spikeChannels[i];
+        chan->setGlobalIndex (i);
+
+        uint16 processorId = chan->getSourceNodeId();
+        uint16 streamId = chan->getStreamId();
+        uint16 localIndex = chan->getLocalIndex();
+
+        spikeChannelMap[processorId][streamId][localIndex] = chan;
+    }
+
+    for (int i = 0; i < dataStreams.size(); i++)
+    {
+        DataStream* stream = dataStreams[i];
+
+        uint16 streamId = stream->getStreamId();
+
+        dataStreamMap[streamId] = stream;
+    }
+
+    if (latencyMeter != nullptr)
+        latencyMeter->update (getDataStreams());
 }
 
-void GenericProcessor::createDataChannels()
+String GenericProcessor::handleConfigMessage (const String& msg)
 {
-	createDataChannelsByType(DataChannel::HEADSTAGE_CHANNEL);
-	createDataChannelsByType(DataChannel::AUX_CHANNEL);
-	createDataChannelsByType(DataChannel::ADC_CHANNEL);
+    return "";
 }
 
-void GenericProcessor::createDataChannelsByType(DataChannel::DataChannelTypes type)
+void GenericProcessor::getDefaultEventInfo (Array<DefaultEventInfo>& events, int subproc) const
 {
-	int nSub = getNumSubProcessors();
-	for (int sub = 0; sub < nSub; sub++)
-	{
-		int nChans = getDefaultNumDataOutputs(type, sub);
-		for (int i = 0; i < nChans; i++)
-		{
-			DataChannel* chan = new DataChannel(type, getSampleRate(sub), this, sub);
-			chan->setBitVolts(getBitVolts(sub));
-			chan->addToHistoricString(getName());
-			chan->m_nodeID = nodeId;
-			dataChannelArray.add(chan);
-		}
-	}
+    events.clear();
 }
 
-void GenericProcessor::createEventChannels()
+uint32 GenericProcessor::getNumSamplesInBlock (uint16 streamId) const
 {
-	int nSub = getNumSubProcessors();
-	for (int sub = 0; sub < nSub; sub++)
-	{
-		Array<DefaultEventInfo> events;
-		getDefaultEventInfo(events, sub);
-		int nChans = events.size();
-		for (int i = 0; i < nChans; i++)
-		{
-			const DefaultEventInfo& info = events[i];
-			if (info.type != EventChannel::INVALID && info.nChannels > 0 && info.length > 0)
-			{
-				EventChannel* chan = new EventChannel(info.type, info.nChannels, info.length, info.sampleRate, this, sub);
-				chan->m_nodeID = nodeId;
-				if (info.name.isNotEmpty())
-					chan->setName(info.name);
-				if (info.description.isNotEmpty())
-					chan->setDescription(info.description);
-				if (info.identifier.isNotEmpty())
-					chan->setIdentifier(info.identifier);
-				eventChannelArray.add(chan);
-			}
-		}
-	}
+    return numSamplesInBlock.at (streamId);
 }
 
-void GenericProcessor::getDefaultEventInfo(Array<DefaultEventInfo>& events, int subproc) const
+int64 GenericProcessor::getFirstSampleNumberForBlock (uint16 streamId) const
 {
-	events.clear();
+    return startSamplesForBlock.at (streamId);
 }
 
-void GenericProcessor::createSpikeChannels() {};
-void GenericProcessor::createConfigurationObjects() {};
-
-void GenericProcessor::setAllChannelsToRecord()
+double GenericProcessor::getFirstTimestampForBlock (uint16 streamId) const
 {
-	m_recordStatus.resize(dataChannelArray.size());
-
-	for (int i = 0; i < dataChannelArray.size(); ++i)
-	{
-		m_recordStatus.set(i, true);
-	}
-
-	LOGDD("Setting all channels to record for source.");
+    return startTimestampsForBlock.at (streamId);
 }
 
-
-void GenericProcessor::setRecording(bool state)
+void GenericProcessor::setTimestampAndSamples (int64 sampleNumber,
+                                               double timestamp,
+                                               uint32 nSamples,
+                                               uint16 streamId,
+                                               uint16 syncStreamId)
 {
-	GenericEditor* ed = getEditor();
-	if (state)
-	{
-		if (ed != 0)
-			ed->startRecording();
+    HeapBlock<char> data;
+    size_t dataSize = SystemEvent::fillTimestampAndSamplesData (data,
+                                                                this,
+                                                                streamId,
+                                                                sampleNumber,
+                                                                timestamp,
+                                                                nSamples,
+                                                                m_initialProcessTime,
+                                                                syncStreamId);
 
-		startRecording();
-		if (isGeneratesTimestamps())
-		{
-			m_needsToSendTimestampMessages.clearQuick();
-			m_needsToSendTimestampMessages.insertMultiple(-1, true, getNumSubProcessors());
-		}
-	}
-	else
-	{
-		if (ed != 0)
-			ed->stopRecording();
+    m_currentMidiBuffer->addEvent (data, int (dataSize), 0);
 
-		stopRecording();
-		m_needsToSendTimestampMessages.clearQuick();
-		m_needsToSendTimestampMessages.insertMultiple(-1, false, getNumSubProcessors());
-	}
+    //since the processor generating the timestamp won't get the event, add it to the map
+    startTimestampsForBlock[streamId] = timestamp;
+    startSamplesForBlock[streamId] = sampleNumber;
+    syncStreamIds[streamId] = syncStreamId;
+    processStartTimes[streamId] = m_initialProcessTime;
 }
 
-
-void GenericProcessor::enableEditor()
+int GenericProcessor::getGlobalChannelIndex (uint16 streamId, int localIndex) const
 {
-	GenericEditor* ed = getEditor();
-
-	if (ed != 0)
-		ed->editorStartAcquisition();
+    return getDataStream (streamId)->getContinuousChannels()[localIndex]->getGlobalIndex();
 }
-
-
-void GenericProcessor::disableEditor()
-{
-	GenericEditor* ed = getEditor();
-
-	if (ed != nullptr)
-		ed->editorStopAcquisition();
-}
-
-
-/** Used to get the number of samples in a given buffer, for a given channel. */
-uint32 GenericProcessor::getNumSamples(int channelNum) const
-{
-	int sourceNodeId = 0;
-	int subProcessorId = 0;
-	int nSamples = 0;
-
-	if (channelNum >= 0
-		&& channelNum < dataChannelArray.size())
-	{
-		sourceNodeId = dataChannelArray[channelNum]->getSourceNodeID();
-		subProcessorId = dataChannelArray[channelNum]->getSubProcessorIdx();
-	}
-	else
-	{
-		return 0;
-	}
-
-	LOGDD("Requesting samples for channel ", channelNum, " with source node ", sourceNodeId);
-	uint32 sourceID = getProcessorFullId(sourceNodeId, subProcessorId);
-	try
-	{
-		nSamples = numSamples.at(sourceID);
-	}
-	catch (...)
-	{
-		return 0;
-	}
-
-	LOGDD(nSamples, " were found.");
-
-	return nSamples;
-}
-
-
-/** Used to get the timestamp for a given buffer, for a given source node. */
-juce::uint64 GenericProcessor::getTimestamp(int channelNum) const
-{
-	int sourceNodeId = 0;
-	int subProcessorIdx = 0;
-	int64 ts = 0;
-
-	if (channelNum >= 0
-		&& channelNum < dataChannelArray.size())
-	{
-		sourceNodeId = dataChannelArray[channelNum]->getSourceNodeID();
-		subProcessorIdx = dataChannelArray[channelNum]->getSubProcessorIdx();
-	}
-	else
-	{
-		return 0;
-	}
-
-	uint32 sourceID = getProcessorFullId(sourceNodeId, subProcessorIdx);
-	try
-	{
-		ts = timestamps.at(sourceID);
-	}
-	catch (...)
-	{
-		return 0;
-	}
-
-	return ts;
-}
-
-uint32 GenericProcessor::getNumSourceSamples(uint16 processorID, uint16 subProcessorIdx) const
-{
-	return getNumSourceSamples(getProcessorFullId(processorID, subProcessorIdx));
-}
-
-uint32 GenericProcessor::getNumSourceSamples(uint32 fullSourceID) const
-{
-	uint32 nSamples;
-	try
-	{
-		nSamples = numSamples.at(fullSourceID);
-	}
-	catch (...)
-	{
-		return 0;
-	}
-	return nSamples;
-}
-
-juce::uint64 GenericProcessor::getSourceTimestamp(uint16 processorID, uint16 subProcessorIdx) const
-{
-	return getSourceTimestamp(getProcessorFullId(processorID, subProcessorIdx));
-}
-
-juce::uint64 GenericProcessor::getSourceTimestamp(uint32 fullSourceID) const
-{
-	juce::uint64 ts;
-	try
-	{
-		ts = timestamps.at(fullSourceID);
-	}
-	catch (...)
-	{
-		return 0;
-	}
-	return ts;
-}
-
-
-/** Used to set the timestamp for a given buffer, for a given channel. */
-void GenericProcessor::setTimestampAndSamples(juce::uint64 timestamp, uint32 nSamples, int subProcessorIdx)
-{
-
-	MidiBuffer& eventBuffer = *m_currentMidiBuffer;
-	LOGDD("Setting timestamp to ", timestamp);
-
-	HeapBlock<char> data;
-	size_t dataSize = SystemEvent::fillTimestampAndSamplesData(data, this, subProcessorIdx, timestamp, nSamples);
-
-
-	eventBuffer.addEvent(data, dataSize, 0);
-
-	uint32 sourceID = getProcessorFullId(nodeId, subProcessorIdx);
-
-	//since the processor generating the timestamp won't get the event, add it to the map
-	timestamps[sourceID] = timestamp;
-	numSamples[sourceID] = nSamples;
-
-	if (m_needsToSendTimestampMessages[subProcessorIdx] && nSamples > 0)
-	{
-		HeapBlock<char> data;
-		size_t dataSize = SystemEvent::fillTimestampSyncTextData(data, this, subProcessorIdx, timestamp, false);
-
-		eventBuffer.addEvent(data, dataSize, 0);
-
-		m_needsToSendTimestampMessages.set(subProcessorIdx, false);
-	}
-}
-
 
 int GenericProcessor::processEventBuffer()
 {
-	//
-	// This loops through all events in the buffer, and uses the BUFFER_SIZE
-	// events to determine the number of samples in the current buffer. If
-	// there are multiple such events, the one with the highest number of
-	// samples will be used.
-	// This approach is not ideal, as it will become a problem if we allow
-	// the sample rate to change at different points in the signal chain.
-	//
-	int numRead = 0;
+    //
+    // This loops through all events in the buffer, and uses the BUFFER_SIZE
+    // events to determine the number of samples in the current buffer. If
+    // there are multiple such events, the one with the highest number of
+    // samples will be used.
+    // This approach is not ideal, as it will become a problem if we allow
+    // the sample rate to change at different points in the signal chain.
+    //
+    int numRead = 0;
 
-	MidiBuffer& eventBuffer = *m_currentMidiBuffer;
+    if (m_currentMidiBuffer->getNumEvents() > 0)
+    {
+        for (const auto meta : *m_currentMidiBuffer)
+        {
+            const uint8* dataptr = meta.data;
 
-	if (eventBuffer.getNumEvents() > 0)
-	{
-		MidiBuffer::Iterator i(eventBuffer);
+            if (static_cast<Event::Type> (*dataptr) == Event::Type::SYSTEM_EVENT
+                && static_cast<SystemEvent::Type> (*(dataptr + 1) == SystemEvent::Type::TIMESTAMP_AND_SAMPLES))
+            {
+                uint16 sourceProcessorId = *reinterpret_cast<const uint16*> (dataptr + 2);
+                uint16 sourceStreamId = *reinterpret_cast<const uint16*> (dataptr + 4);
+                uint16 syncStreamId = *reinterpret_cast<const uint16*> (dataptr + 6);
 
-		const uint8* dataptr;
-		int dataSize;
+                int64 startSample = *reinterpret_cast<const int64*> (dataptr + 8);
+                double startTimestamp = *reinterpret_cast<const double*> (dataptr + 16);
+                uint32 nSamples = *reinterpret_cast<const uint32*> (dataptr + 24);
+                int64 initialTicks = *reinterpret_cast<const int64*> (dataptr + 28);
 
-		int samplePosition = -1;
+                startSamplesForBlock[sourceStreamId] = startSample;
+                startTimestampsForBlock[sourceStreamId] = startTimestamp;
+                syncStreamIds[sourceStreamId] = syncStreamId;
+                numSamplesInBlock[sourceStreamId] = nSamples;
+                processStartTimes[sourceStreamId] = initialTicks;
+            }
+            else if (static_cast<Event::Type> (*dataptr) == Event::Type::PROCESSOR_EVENT
+                     && static_cast<EventChannel::Type> (*(dataptr + 1) == EventChannel::Type::TTL))
+            {
+                uint16 sourceStreamId = *reinterpret_cast<const uint16*> (dataptr + 4);
+                uint8 eventBit = *reinterpret_cast<const uint8*> (dataptr + 24);
+                bool eventState = *reinterpret_cast<const bool*> (dataptr + 25);
 
-		while (i.getNextEvent(dataptr, dataSize, samplePosition))
-		{
-			//TODO: remove the mask when the probe system is implemented
-			if (static_cast<EventType>(*(dataptr + 0) & 0x7F) == SYSTEM_EVENT && static_cast<SystemEventType>(*(dataptr + 1) == TIMESTAMP_AND_SAMPLES))
-			{
-				uint16 sourceNodeID = *reinterpret_cast<const uint16*>(dataptr + 2);
-				uint16 sourceSubProcessorIdx = *reinterpret_cast<const uint16*>(dataptr + 4);
-				uint32 sourceID = getProcessorFullId(sourceNodeID, sourceSubProcessorIdx);
+                if (! headlessMode)
+                {
+                    getEditor()->setTTLState (sourceStreamId, eventBit, eventState);
+                }
+            }
+            else if (static_cast<Event::Type> (*dataptr) == Event::Type::PROCESSOR_EVENT
+                     && static_cast<EventChannel::Type> (*(dataptr + 1) == EventChannel::Type::TEXT))
+            {
+                TextEventPtr textEvent = TextEvent::deserialize (dataptr, getMessageChannel());
 
-				juce::uint64 timestamp = *reinterpret_cast<const juce::uint64*>(dataptr + 8);
-				uint32 nSamples = *reinterpret_cast<const uint32*>(dataptr + 16);
-				numSamples[sourceID] = nSamples;
-				timestamps[sourceID] = timestamp;
-			}
-			//set the "recorded" bit on the first byte. This will go away when the probe system is implemented.
-			//doing a const cast is always a bad idea, but there's no better way to do this until whe change the event record system
-			if (nodeId < 900) //If the processor is not a specialized one
-				*const_cast<uint8*>(dataptr + 0) = *(dataptr + 0) | 0x80;
-		}
-	}
+                handleBroadcastMessage (textEvent->getText(), textEvent->getSampleNumber());
+            }
+        }
+    }
 
-	return numRead;
+    return numRead;
 }
 
-
-int GenericProcessor::checkForEvents(bool checkForSpikes)
+int GenericProcessor::checkForEvents (bool checkForSpikes)
 {
+    if (m_currentMidiBuffer->getNumEvents() > 0)
+    {
+        /** Since adding events to the buffer inside this loop could be dangerous, create a temporary event buffer
+		    so any call to addEvent will operate on it; */
+        MidiBuffer temporaryEventBuffer;
+        MidiBuffer* originalEventBuffer = m_currentMidiBuffer;
+        m_currentMidiBuffer = &temporaryEventBuffer;
 
-	if (m_currentMidiBuffer->getNumEvents() > 0)
-	{
-		//Since adding events to the buffer inside this loop could be dangerous, create a temporal event buffer
-		//so any call to addEvent will operate on it;
-		MidiBuffer temporalEventBuffer;
-		MidiBuffer* originalEventBuffer = m_currentMidiBuffer;
-		m_currentMidiBuffer = &temporalEventBuffer;
-		//int m = midiMessages.getNumEvents();
-		//LOGDD(m, " events received by node ", getNodeId());
+        for (const auto meta : *originalEventBuffer)
+        {
+            uint16 sourceProcessorId = EventBase::getProcessorId (meta.data);
+            uint16 sourceStreamId = EventBase::getStreamId (meta.data);
+            uint16 sourceChannelIdx = EventBase::getChannelIndex (meta.data);
 
-		MidiBuffer::Iterator i(*originalEventBuffer);
-		MidiMessage message(0xf4);
+            if (EventBase::getBaseType (meta.data) == Event::Type::PROCESSOR_EVENT)
+            {
+                if (static_cast<EventChannel::Type> (*(meta.data + 1) != EventChannel::Type::TEXT))
+                {
+                    const EventChannel* eventChannel = getEventChannel (sourceProcessorId, sourceStreamId, sourceChannelIdx);
 
-		int samplePosition = 0;
-		i.setNextSamplePosition(samplePosition);
+                    if (eventChannel != nullptr)
+                    {
+                        handleTTLEvent (TTLEvent::deserialize (meta.data, eventChannel));
+                    }
+                }
+            }
+            else if (checkForSpikes && EventBase::getBaseType (meta.data) == Event::Type::SPIKE_EVENT)
+            {
+                const SpikeChannel* spikeChannel = getSpikeChannel (sourceProcessorId, sourceStreamId, sourceChannelIdx);
 
-		while (i.getNextEvent(message, samplePosition))
-		{
-			uint16 sourceId = EventBase::getSourceID(message);
-			uint16 subProc = EventBase::getSubProcessorIdx(message);
-			uint16 index = EventBase::getSourceIndex(message);
-			if (EventBase::getBaseType(message) == EventType::PROCESSOR_EVENT)
-			{
-				int eventIndex = getEventChannelIndex(index, sourceId, subProc);
-				if (eventIndex >= 0)
-					handleEvent(eventChannelArray[eventIndex], message, samplePosition);
-			}
-			else if (EventBase::getBaseType(message) == EventType::SYSTEM_EVENT && SystemEvent::getSystemEventType(message) == SystemEventType::TIMESTAMP_SYNC_TEXT)
-			{
-				handleTimestampSyncTexts(message);
-			}
-			else if (checkForSpikes && EventBase::getBaseType(message) == EventType::SPIKE_EVENT)
-			{
-				int spikeIndex = getSpikeChannelIndex(index, sourceId, subProc);
-				if (spikeIndex >= 0)
-					handleSpike(spikeChannelArray[index], message, samplePosition);
-			}
-		}
-		//Restore the original buffer pointer and, if some new event has been added here, copy it to the original buffer
-		m_currentMidiBuffer = originalEventBuffer;
-		if (temporalEventBuffer.getNumEvents() > 0)
-			m_currentMidiBuffer->addEvents(temporalEventBuffer, 0, -1, 0);
+                if (spikeChannel != nullptr)
+                {
+                    handleSpike (Spike::deserialize (meta.data, spikeChannel));
+                }
+            }
+        }
+        // Restore the original buffer pointer and, if some new events have
+        // been added here, copy them to the original buffer
+        m_currentMidiBuffer = originalEventBuffer;
 
-		return 0;
-	}
+        if (temporaryEventBuffer.getNumEvents() > 0)
+        {
+            m_currentMidiBuffer->addEvents (temporaryEventBuffer, 0, -1, 0);
+        }
 
-	return -1;
+        return 0;
+    }
+
+    return -1;
 }
 
-void GenericProcessor::addEvent(int channelIndex, const Event* event, int sampleNum)
+void GenericProcessor::addEvent (const Event* event, int sampleNum)
 {
-	addEvent(eventChannelArray[channelIndex], event, sampleNum);
+    size_t size = event->getChannelInfo()->getDataSize() + event->getChannelInfo()->getTotalEventMetadataSize() + EVENT_BASE_SIZE;
+
+    HeapBlock<char> buffer (size);
+
+    event->serialize (buffer, size);
+
+    m_currentMidiBuffer->addEvent (buffer, int (size), sampleNum >= 0 ? sampleNum : 0);
+
+    if (event->getBaseType() == Event::Type::PROCESSOR_EVENT)
+    {
+        if (event->getEventType() == EventChannel::Type::TTL)
+        {
+            const uint8* dataptr = reinterpret_cast<const uint8*> (event->getRawDataPointer());
+
+            if (! headlessMode)
+                getEditor()->setTTLState (event->getStreamId(),
+                                          *(dataptr),
+                                          *(dataptr + 1));
+        }
+    }
 }
 
-void GenericProcessor::addEvent(const EventChannel* channel, const Event* event, int sampleNum)
+void GenericProcessor::addTTLChannel (String name)
 {
-	size_t size = channel->getDataSize() + channel->getTotalEventMetaDataSize() + EVENT_BASE_SIZE;
-	HeapBlock<char> buffer(size);
-	event->serialize(buffer, size);
-	m_currentMidiBuffer->addEvent(buffer, size, sampleNum >= 0 ? sampleNum : 0);
+    if (dataStreams.size() == 0)
+    {
+        return;
+    }
+
+    if (ttlEventChannel == nullptr)
+    {
+        EventChannel::Settings settings {
+            EventChannel::Type::TTL,
+            name,
+            "Default TTL event channel",
+            "ttl.events",
+            dataStreams[0]
+        };
+
+        eventChannels.add (new EventChannel (settings));
+        ttlEventChannel = eventChannels.getLast();
+
+        ttlLineStates.clear();
+
+        for (int i = 0; i < 8; i++)
+            ttlLineStates.add (false);
+    }
+    else
+    {
+        jassert (false); // this shouldn't be called twice in updateSettings()
+    }
 }
 
-void GenericProcessor::addSpike(int channelIndex, const SpikeEvent* event, int sampleNum)
+void GenericProcessor::flipTTLState (int sampleIndex, int lineIndex)
 {
-	addSpike(spikeChannelArray[channelIndex], event, sampleNum);
+    if (lineIndex < 0 || lineIndex >= 8)
+        return;
+
+    bool currentState = ttlLineStates[lineIndex];
+    ttlLineStates.set (lineIndex, ! currentState);
+
+    int64 startSample = startSamplesForBlock[ttlEventChannel->getStreamId()] + sampleIndex;
+
+    TTLEventPtr eventPtr = TTLEvent::createTTLEvent (ttlEventChannel, startSample, lineIndex, ! currentState);
+
+    addEvent (eventPtr, sampleIndex);
 }
 
-void GenericProcessor::addSpike(const SpikeChannel* channel, const SpikeEvent* event, int sampleNum)
+void GenericProcessor::setTTLState (int sampleIndex, int lineIndex, bool state)
 {
-	size_t size = channel->getDataSize() + channel->getTotalEventMetaDataSize() + SPIKE_BASE_SIZE + channel->getNumChannels()*sizeof(float);
-	HeapBlock<char> buffer(size);
-	event->serialize(buffer, size);
-	m_currentMidiBuffer->addEvent(buffer, size, sampleNum >= 0 ? sampleNum : 0);
+    if (lineIndex < 0 || lineIndex >= 8)
+        return;
+
+    ttlLineStates.set (lineIndex, state);
+
+    int64 startSample = startSamplesForBlock[ttlEventChannel->getStreamId()] + sampleIndex;
+
+    TTLEventPtr eventPtr = TTLEvent::createTTLEvent (ttlEventChannel, startSample, lineIndex, state);
+
+    addEvent (eventPtr, sampleIndex);
 }
 
-
-void GenericProcessor::processBlock(AudioSampleBuffer& buffer, MidiBuffer& eventBuffer)
+bool GenericProcessor::getTTLState (int lineIndex)
 {
-	m_currentMidiBuffer = &eventBuffer;
-	processEventBuffer(); // extract buffer sizes and timestamps,
-	// set flag on all TTL events to zero
+    if (lineIndex < 0 || lineIndex >= 8)
+        return false;
 
-	m_lastProcessTime = Time::getHighResolutionTicks();
-	process(buffer);
-
+    return ttlLineStates[lineIndex];
 }
 
-const DataChannel* GenericProcessor::getDataChannel(int index) const
+void GenericProcessor::broadcastMessage (String msg)
 {
-	return dataChannelArray[index];
+    AccessClass::getMessageCenter()->broadcastMessage (msg);
 }
 
-const EventChannel* GenericProcessor::getEventChannel(int index) const
+void GenericProcessor::sendConfigMessage (GenericProcessor* destination, String message)
 {
-	return eventChannelArray[index];
+    AccessClass::getProcessorGraph()->sendConfigMessage (destination, message);
 }
 
-const SpikeChannel* GenericProcessor::getSpikeChannel(int index) const
+void GenericProcessor::addSpike (const Spike* spike)
 {
-	return spikeChannelArray[index];
+    size_t size = SPIKE_BASE_SIZE
+                  + spike->spikeChannel->getDataSize()
+                  + spike->spikeChannel->getTotalEventMetadataSize()
+                  + spike->spikeChannel->getNumChannels() * sizeof (float);
+
+    // Reuse a function-local persistent buffer, growing only when needed.
+    // This avoids a per-spike HeapBlock allocation.
+    // Safe because addSpike is only called from the real-time audio thread.
+    static HeapBlock<char> serializeBuffer;
+    static size_t serializeBufferSize = 0;
+
+    if (size > serializeBufferSize)
+    {
+        serializeBuffer.realloc (size);
+        serializeBufferSize = size;
+    }
+
+    spike->serialize (serializeBuffer, size);
+
+    // Directly append to MidiBuffer's data array, bypassing addEvent()'s
+    // internal findEventAfter() which performs an O(n) scan of existing events
+    // for each insertion — resulting in O(n²) total cost for n spikes per callback.
+    //
+    // This is safe because downstream event consumers (processEventBuffer,
+    // checkForEvents) dispatch events by their raw serialized type byte,
+    // not by the MidiBuffer sample position.
+    auto& bufferData = m_currentMidiBuffer->data;
+    int offset = bufferData.size();
+    int newItemSize = (int) (size + sizeof (int32) + sizeof (uint16));
+    bufferData.insertMultiple (offset, 0, newItemSize);
+
+    uint8* d = bufferData.begin() + offset;
+    int32 samplePos = 0;
+    memcpy (d, &samplePos, sizeof (int32));
+    d += sizeof (int32);
+    uint16 dataLen = static_cast<uint16> (size);
+    memcpy (d, &dataLen, sizeof (uint16));
+    d += sizeof (uint16);
+    memcpy (d, static_cast<const char*> (serializeBuffer), size);
 }
 
-const ConfigurationObject* GenericProcessor::getConfigurationObject(int index) const
+void GenericProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& eventBuffer)
 {
-	return configurationObjectArray[index];
+    if (isSource())
+        m_initialProcessTime = Time::getHighResolutionTicks();
+
+    m_currentMidiBuffer = &eventBuffer;
+
+    processEventBuffer(); // extract buffer sizes and timestamps,
+
+    process (buffer);
+
+    latencyMeter->setLatestLatency (processStartTimes, headlessMode);
 }
 
-int GenericProcessor::getTotalDataChannels() const
+Array<const EventChannel*> GenericProcessor::getEventChannels()
 {
-	return dataChannelArray.size();
+    Array<const EventChannel*> channels;
+
+    for (int i = 0; i < eventChannels.size(); i++)
+    {
+        channels.add (eventChannels[i]);
+    }
+
+    return channels;
+}
+
+Array<const DataStream*> GenericProcessor::getStreamsForDestNode (GenericProcessor* p)
+{
+    Array<const DataStream*> streams;
+
+    for (int i = 0; i < dataStreams.size(); i++)
+    {
+        streams.add (dataStreams[i]);
+    }
+
+    return streams;
+}
+
+Array<const DataStream*> GenericProcessor::getDataStreams() const
+{
+    Array<const DataStream*> streams;
+
+    for (int i = 0; i < dataStreams.size(); i++)
+    {
+        streams.add (dataStreams[i]);
+    }
+
+    return streams;
+}
+
+const ContinuousChannel* GenericProcessor::getContinuousChannel (uint16 processorId, uint16 streamId, uint16 localIndex) const
+{
+    return continuousChannelMap.at (processorId).at (streamId).at (localIndex);
+}
+
+int GenericProcessor::getIndexOfMatchingChannel (const ContinuousChannel* channel) const
+{
+    for (int index = 0; index < continuousChannels.size(); index++)
+    {
+        if (*continuousChannels[index] == *channel) // check for matching Uuid
+        {
+            return index;
+        }
+    }
+
+    return -1;
+}
+
+int GenericProcessor::getIndexOfMatchingChannel (const EventChannel* channel) const
+{
+    for (int index = 0; index < eventChannels.size(); index++)
+    {
+        if (*eventChannels[index] == *channel) // check for matching Uuid
+        {
+            return index;
+        }
+    }
+
+    return -1;
+}
+
+int GenericProcessor::getIndexOfMatchingChannel (const SpikeChannel* channel) const
+{
+    for (int index = 0; index < spikeChannels.size(); index++)
+    {
+        if (*spikeChannels[index] == *channel) // check for matching Uuid
+        {
+            return index;
+        }
+    }
+
+    return -1;
+}
+
+const EventChannel* GenericProcessor::getEventChannel (uint16 processorId, uint16 streamId, uint16 localIndex) const
+{
+    if (eventChannelMap.find (processorId) != eventChannelMap.end())
+        return eventChannelMap.at (processorId).at (streamId).at (localIndex);
+
+    return getMessageChannel();
+}
+
+const EventChannel* GenericProcessor::getMessageChannel() const
+{
+    return messageChannel.get();
+}
+
+const SpikeChannel* GenericProcessor::getSpikeChannel (uint16 processorId, uint16 streamId, uint16 localIndex) const
+{
+    return spikeChannelMap.at (processorId).at (streamId).at (localIndex);
+}
+
+DataStream* GenericProcessor::getDataStream (uint16 streamId) const
+{
+    if (dataStreamMap.find (streamId) != dataStreamMap.end())
+        return dataStreamMap.at (streamId);
+    else
+        return nullptr;
+}
+
+DataStream* GenericProcessor::getDataStream (String streamKey) const
+{
+    for (auto stream : dataStreams)
+    {
+        if (stream->getKey() == streamKey)
+            return stream;
+    }
+    return nullptr;
+}
+
+uint16 GenericProcessor::findSimilarStream (int sourceNodeId, String name, float sample_rate, bool sourceNodeIdMustMatch)
+{
+    if (dataStreams.size() > 0)
+    {
+        if (sourceNodeId == 0) // previously empty stream
+            return dataStreams[0]->getStreamId(); // add to first stream
+
+        for (auto stream : dataStreams)
+        {
+            if (stream->getSourceNodeId() == sourceNodeId
+                && stream->getName() == name
+                && stream->getSampleRate() == sample_rate)
+            {
+                // perfect match
+                return stream->getStreamId();
+            }
+        }
+
+        if (! sourceNodeIdMustMatch)
+        {
+            for (auto stream : dataStreams)
+            {
+                if (stream->getName() == name
+                    && stream->getSampleRate() == sample_rate)
+                {
+                    // name and sample rate match
+                    return stream->getStreamId();
+                }
+            }
+
+            for (auto stream : dataStreams)
+            {
+                if (stream->getSampleRate() == sample_rate)
+                {
+                    // sample rate match
+                    return stream->getStreamId();
+                }
+            }
+        }
+    }
+
+    // no streams with any matching characteristics
+    return 0;
+}
+
+const ConfigurationObject* GenericProcessor::getConfigurationObject (int index) const
+{
+    return configurationObjects[index];
+}
+
+int GenericProcessor::getTotalContinuousChannels() const
+{
+    return continuousChannels.size();
 }
 
 int GenericProcessor::getTotalEventChannels() const
 {
-	return eventChannelArray.size();
+    return eventChannels.size();
 }
 
 int GenericProcessor::getTotalSpikeChannels() const
 {
-	return spikeChannelArray.size();
+    return spikeChannels.size();
 }
 
 int GenericProcessor::getTotalConfigurationObjects() const
 {
-	return configurationObjectArray.size();
+    return configurationObjects.size();
 }
 
-int GenericProcessor::getDataChannelIndex(int channelIdx, int processorID, int subProcessorIdx) const
+const ContinuousChannel* GenericProcessor::getContinuousChannel (int globalIndex) const
 {
-	uint32 sourceID = getProcessorFullId(processorID, subProcessorIdx);
-	try
-	{
-		return dataChannelMap.at(sourceID).at(channelIdx);
-	}
-	catch (...)
-	{
-		return -1;
-	}
+    if (globalIndex < continuousChannels.size())
+        return continuousChannels[globalIndex];
+    else
+        return nullptr;
 }
 
-int GenericProcessor::getEventChannelIndex(int channelIdx, int processorID, int subProcessorIdx) const
+const SpikeChannel* GenericProcessor::getSpikeChannel (int globalIndex) const
 {
-	uint32 sourceID = getProcessorFullId(processorID, subProcessorIdx);
-	try
-	{
-		return eventChannelMap.at(sourceID).at(channelIdx);
-	}
-	catch (...)
-	{
-		return -1;
-	}
+    if (globalIndex < spikeChannels.size())
+        return spikeChannels[globalIndex];
+    else
+        return nullptr;
 }
 
-int GenericProcessor::getEventChannelIndex(const Event* event) const
+const EventChannel* GenericProcessor::getEventChannel (int globalIndex) const
 {
-	return getEventChannelIndex(event->getSourceIndex(), event->getSourceID(), event->getSubProcessorIdx());
+    if (globalIndex < eventChannels.size())
+        return eventChannels[globalIndex];
+    else
+        return nullptr;
 }
 
-int GenericProcessor::getSpikeChannelIndex(int channelIdx, int processorID, int subProcessorIdx) const
+File GenericProcessor::getPluginRecordingDirectory()
 {
-	uint32 sourceID = getProcessorFullId(processorID, subProcessorIdx);
-	try
-	{
-		return spikeChannelMap.at(sourceID).at(channelIdx);
-	}
-	catch (...)
-	{
-		return -1;
-	}
+    return File (
+        CoreServices::getRecordingParentDirectory().getFullPathName()
+        + File::getSeparatorString()
+        + CoreServices::getRecordingDirectoryBaseText()
+        + File::getSeparatorString()
+        + getName() + " "
+        + String (getNodeId()));
 }
 
-int GenericProcessor::getSpikeChannelIndex(const SpikeEvent* event) const
+void GenericProcessor::saveToXml (XmlElement* xml)
 {
-	return getSpikeChannelIndex(event->getSourceIndex(), event->getSourceID(), event->getSubProcessorIdx());
+    xml->setAttribute ("nodeId", nodeId);
+
+    XmlElement* paramsXml = xml->createNewChildElement ("PROCESSOR_PARAMETERS");
+
+    for (auto param : getParameters())
+    {
+        param->toXml (paramsXml);
+    }
+
+    for (auto stream : dataStreams)
+    {
+        XmlElement* streamXml = xml->createNewChildElement ("STREAM");
+
+        streamXml->setAttribute ("name", stream->getName());
+        streamXml->setAttribute ("description", stream->getDescription());
+        streamXml->setAttribute ("sample_rate", stream->getSampleRate());
+        streamXml->setAttribute ("channel_count", stream->getChannelCount());
+
+        if (stream->hasDevice())
+            streamXml->setAttribute ("device_name", stream->device->getName());
+
+        XmlElement* streamParamsXml = streamXml->createNewChildElement ("PARAMETERS");
+
+        for (auto param : stream->getParameters())
+            param->toXml (streamParamsXml);
+    }
+
+    saveCustomParametersToXml (xml->createNewChildElement ("CUSTOM_PARAMETERS"));
+
+    if (! headlessMode)
+        getEditor()->saveToXml (xml->createNewChildElement ("EDITOR"));
 }
 
-
-/////// ---- LOADING AND SAVING ---- //////////
-
-
-void GenericProcessor::saveToXml(XmlElement* parentElement)
-{
-	parentElement->setAttribute("NodeId", nodeId);
-
-	saveCustomParametersToXml(parentElement);
-
-	// loop through the channels
-
-	for (int i = 0; i < dataChannelArray.size(); ++i)
-	{
-		if (!isSplitter() && !isMerger())
-			saveChannelParametersToXml(parentElement, i, InfoObjectCommon::DATA_CHANNEL);
-	}
-
-	for (int i = 0; i < eventChannelArray.size(); ++i)
-	{
-		if (!isSplitter() && !isMerger())
-			saveChannelParametersToXml(parentElement, i, InfoObjectCommon::EVENT_CHANNEL);
-	}
-
-	for (int i = 0; i < spikeChannelArray.size(); ++i)
-	{
-		if (!isSplitter() && !isMerger())
-			saveChannelParametersToXml(parentElement, i, InfoObjectCommon::SPIKE_CHANNEL);
-	}
-
-	// Save editor parameters:
-	XmlElement* editorChildNode = parentElement->createNewChildElement("EDITOR");
-	getEditor()->saveEditorParameters(editorChildNode);
-}
-
-
-void GenericProcessor::saveCustomParametersToXml(XmlElement* parentElement)
+void GenericProcessor::saveCustomParametersToXml (XmlElement* parentElement)
 {
 }
-
-void GenericProcessor::saveChannelParametersToXml(XmlElement* parentElement, int channelNumber, InfoObjectCommon::InfoObjectType type)
-{
-	XmlElement* channelInfo;
-	if (type == InfoObjectCommon::DATA_CHANNEL)
-	{
-		channelInfo = parentElement->createNewChildElement("CHANNEL");
-		channelInfo->setAttribute("name", String(channelNumber));
-		channelInfo->setAttribute("number", channelNumber);
-
-		bool p, r, a;
-
-		getEditor()->getChannelSelectionState(channelNumber, &p, &r, &a);
-
-		XmlElement* selectionState = channelInfo->createNewChildElement("SELECTIONSTATE");
-		selectionState->setAttribute("param", p);
-		selectionState->setAttribute("record", r);
-		selectionState->setAttribute("audio", a);
-	}
-	else if (type == InfoObjectCommon::EVENT_CHANNEL)
-	{
-		channelInfo = parentElement->createNewChildElement("EVENTCHANNEL");
-		channelInfo->setAttribute("name", String(channelNumber));
-		channelInfo->setAttribute("number", channelNumber);
-
-	}
-	else if (type == InfoObjectCommon::SPIKE_CHANNEL)
-	{
-		channelInfo = parentElement->createNewChildElement("SPIKECHANNEL");
-		channelInfo->setAttribute("name", String(channelNumber));
-		channelInfo->setAttribute("number", channelNumber);
-	}
-	saveCustomChannelParametersToXml(channelInfo, channelNumber, type);
-
-	// deprecated parameter configuration:
-	LOGDD("Creating Parameters");
-	// int maxsize = parameters.size();
-	// String parameterName;
-	// String parameterValue;
-	// XmlElement* parameterChildNode;
-
-	// // save any attributes that belong to "Parameter" objects
-	// for (int n = 0; n < maxsize; n++)
-	// {
-	//     parameterName = getParameterName(n);
-
-	//     parameterChildNode = channelParent->createNewChildElement("PARAMETER");
-	//     parameterChildNode->setAttribute("name", parameterName);
-
-	//     var parameterVar = getParameterVar(n, channelNumber-1);
-	//     parameterValue = parameterVar.toString();
-	//     parameterChildNode->addTextElement(parameterValue);
-	// }
-}
-
-void GenericProcessor::saveCustomChannelParametersToXml(XmlElement* channelInfo, int channelNum, InfoObjectCommon::InfoObjectType type)
-{
-}
-
 
 void GenericProcessor::loadFromXml()
 {
-	//update(); // make sure settings are updated
-	if (parametersAsXml != nullptr)
-	{
-        if (!m_isParamsWereLoaded)
+    if (parametersAsXml != nullptr)
+    {
+        LOGD ("Loading parameters for ", getName(), " (", getNodeId(), ")");
+
+        int64 start = Time::getHighResolutionTicks();
+
+        for (auto* xmlNode : parametersAsXml->getChildIterator())
         {
-			LOGD("Loading parameters for ", m_name);
-
-            // use parametersAsXml to restore state
-            loadCustomParametersFromXml();
-
-            // load editor parameters
-            forEachXmlChildElement(*parametersAsXml, xmlNode)
+            // Check for procesor-scoped parameter attributes
+            if (xmlNode->hasTagName ("PROCESSOR_PARAMETERS") || xmlNode->hasTagName ("GLOBAL_PARAMETERS"))
             {
-                if (xmlNode->hasTagName("EDITOR"))
+                for (int i = 0; i < xmlNode->getNumAttributes(); i++)
                 {
-                    getEditor()->loadEditorParameters(xmlNode);
+                    if (auto* param = getParameter (xmlNode->getAttributeName (i)))
+                    {
+                        param->fromXml (xmlNode);
+                        parameterValueChanged (param);
+                    }
+                    else
+                    {
+                        jassertfalse;
+                        LOGD ("Processor parameter not found: ", xmlNode->getAttributeName (i), ". Skipping...");
+                    }
                 }
             }
 
-            forEachXmlChildElement(*parametersAsXml, xmlNode)
+            if (xmlNode->hasTagName ("STREAM") && dataStreams.size() > 0)
             {
-                if (xmlNode->hasTagName("CHANNEL"))
+                ParameterCollection* parameterCollection = new ParameterCollection();
+
+                parameterCollection->owner.channel_count = xmlNode->getIntAttribute ("channel_count");
+                parameterCollection->owner.name = xmlNode->getStringAttribute ("name");
+                parameterCollection->owner.sample_rate = xmlNode->getDoubleAttribute ("sample_rate");
+
+                if (xmlNode->hasAttribute ("device_name"))
+                    parameterCollection->owner.deviceName = xmlNode->getStringAttribute ("device_name");
+
+                for (auto* streamParams : xmlNode->getChildIterator())
                 {
-                    loadChannelParametersFromXml(xmlNode, InfoObjectCommon::DATA_CHANNEL);
+                    if (streamParams->hasTagName ("PARAMETERS"))
+                    {
+                        for (int i = 0; i < streamParams->getNumAttributes(); i++)
+                        {
+                            Parameter* parameter;
+
+                            String name = streamParams->getAttributeName (i);
+
+                            if (dataStreams[0]->hasParameter (name))
+                            {
+                                parameter = dataStreams[0]->getParameter (name);
+
+                                if (parameter->getType() == Parameter::INT_PARAM)
+                                {
+                                    IntParameter* p = (IntParameter*) parameter;
+                                    IntParameter* p2 = new IntParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::BOOLEAN_PARAM)
+                                {
+                                    BooleanParameter* p = (BooleanParameter*) parameter;
+                                    BooleanParameter* p2 = new BooleanParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::STRING_PARAM)
+                                {
+                                    StringParameter* p = (StringParameter*) parameter;
+                                    StringParameter* p2 = new StringParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::SELECTED_CHANNELS_PARAM)
+                                {
+                                    SelectedChannelsParameter* p = (SelectedChannelsParameter*) parameter;
+
+                                    SelectedChannelsParameter* p2 = new SelectedChannelsParameter (*p);
+                                    p2->setChannelCount (parameterCollection->owner.channel_count);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::MASK_CHANNELS_PARAM)
+                                {
+                                    MaskChannelsParameter* p = (MaskChannelsParameter*) parameter;
+                                    MaskChannelsParameter* p2 = new MaskChannelsParameter (*p);
+                                    p2->setChannelCount (parameterCollection->owner.channel_count);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::CATEGORICAL_PARAM)
+                                {
+                                    CategoricalParameter* p = (CategoricalParameter*) parameter;
+                                    CategoricalParameter* p2 = new CategoricalParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::FLOAT_PARAM)
+                                {
+                                    FloatParameter* p = (FloatParameter*) parameter;
+                                    FloatParameter* p2 = new FloatParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::PATH_PARAM)
+                                {
+                                    LOGD ("Loading path parameter: ", name);
+                                    PathParameter* p = (PathParameter*) parameter;
+                                    PathParameter* p2 = new PathParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::SELECTED_STREAM_PARAM)
+                                {
+                                    SelectedStreamParameter* p = (SelectedStreamParameter*) parameter;
+                                    SelectedStreamParameter* p2 = new SelectedStreamParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::TIME_PARAM)
+                                {
+                                    TimeParameter* p = (TimeParameter*) parameter;
+                                    TimeParameter* p2 = new TimeParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else if (parameter->getType() == Parameter::TTL_LINE_PARAM)
+                                {
+                                    TtlLineParameter* p = (TtlLineParameter*) parameter;
+                                    TtlLineParameter* p2 = new TtlLineParameter (*p);
+                                    p2->fromXml (streamParams);
+                                    parameterCollection->addParameter (p2);
+                                }
+                                else
+                                {
+                                    jassertfalse;
+                                }
+                            }
+                            else
+                            {
+                                LOGD ("Stream parameter not found: ", name, ". Skipping...");
+                                continue;
+                            }
+                        }
+                    }
                 }
-                else if (xmlNode->hasTagName("EVENTCHANNEL"))
+
+                savedDataStreamParameters.add (parameterCollection);
+            }
+        }
+
+        for (auto stream : dataStreams)
+        {
+            if (savedDataStreamParameters.size() > 0)
+            {
+                int index = findMatchingStreamParameters (stream);
+
+                if (index > -1)
                 {
-                    loadChannelParametersFromXml(xmlNode, InfoObjectCommon::EVENT_CHANNEL);
-                }
-                else if (xmlNode->hasTagName("SPIKECHANNEL"))
-                {
-                    loadChannelParametersFromXml(xmlNode, InfoObjectCommon::SPIKE_CHANNEL);
+                    savedDataStreamParameters[index]->copyParameterValuesTo (stream);
+
+                    for (auto param : stream->getParameters())
+                    {
+                        // TODO: This is necessary to prevent crash when undoing DeleteProcessor
+                        //
+                        if (param->getOwner() == nullptr)
+                            continue;
+
+                        parameterValueChanged (param);
+                    }
+
+                    savedDataStreamParameters.remove (index);
                 }
             }
         }
-	}
 
-	m_isParamsWereLoaded = true;
+        savedDataStreamParameters.clear();
+
+        LOGG ("    Loaded stream parameters in ", MS_FROM_START, " milliseconds");
+
+        for (auto* xmlNode : parametersAsXml->getChildWithTagNameIterator ("CUSTOM_PARAMETERS"))
+        {
+            loadCustomParametersFromXml (xmlNode);
+        }
+
+        LOGG ("    Loaded custom parameters in ", MS_FROM_START, " milliseconds");
+
+        for (auto* xmlNode : parametersAsXml->getChildWithTagNameIterator ("EDITOR"))
+        {
+            if (editor != nullptr)
+                getEditor()->loadFromXml (xmlNode);
+
+            LOGG ("    Loaded editor parameters in ", MS_FROM_START, " milliseconds");
+        }
+    }
+
+    m_paramsWereLoaded = true;
 }
 
+void GenericProcessor::loadCustomParametersFromXml (XmlElement*) {}
 
-void GenericProcessor::loadChannelParametersFromXml(XmlElement* channelInfo, InfoObjectCommon::InfoObjectType type)
+void GenericProcessor::setCurrentChannel (int chan)
 {
-	int channelNum = channelInfo->getIntAttribute("number");
-
-	if (type == InfoObjectCommon::DATA_CHANNEL)
-	{
-		forEachXmlChildElement(*channelInfo, subNode)
-		{
-			if (subNode->hasTagName("SELECTIONSTATE"))
-			{
-				getEditor()->setChannelSelectionState(channelNum,
-					subNode->getBoolAttribute("param"),
-					subNode->getBoolAttribute("record"),
-					subNode->getBoolAttribute("audio"));
-			}
-		}
-	}
-
-	loadCustomChannelParametersFromXml(channelInfo, type);
+    currentChannel = chan;
 }
 
-
-void GenericProcessor::loadCustomParametersFromXml() { }
-void GenericProcessor::loadCustomChannelParametersFromXml(XmlElement* channelInfo, InfoObjectCommon::InfoObjectType type) { }
-
-void GenericProcessor::reset() {}
-
-void GenericProcessor::setCurrentProgramStateInformation(const void* data, int sizeInBytes) {}
-void GenericProcessor::setStateInformation(const void* data, int sizeInBytes) {}
-
-void GenericProcessor::getCurrentProgramStateInformation(MemoryBlock& destData) {}
-void GenericProcessor::getStateInformation(MemoryBlock& destData) {}
-
-void GenericProcessor::changeProgramName(int index, const String& newName) {}
-void GenericProcessor::setCurrentProgram(int index) {}
-
-void GenericProcessor::setCurrentChannel(int chan)
+void GenericProcessor::setProcessorType (Plugin::Processor::Type processorType)
 {
-	currentChannel = chan;
+    m_processorType = processorType;
+
+    // Add "enable_stream" parameter for filters only
+    if (processorType == Plugin::Processor::FILTER)
+    {
+        addBooleanParameter (Parameter::STREAM_SCOPE,
+                             "enable_stream",
+                             "Enable",
+                             "Determines whether or not processing is enabled for a particular stream",
+                             true,
+                             false);
+    }
 }
 
+bool GenericProcessor::canSendSignalTo (GenericProcessor*) const { return true; }
 
-void GenericProcessor::setProcessorType(PluginProcessorType processorType)
+bool GenericProcessor::generatesTimestamps() const { return false; }
+
+bool GenericProcessor::isFilter() const { return getProcessorType() == Plugin::Processor::FILTER; }
+bool GenericProcessor::isSource() const { return getProcessorType() == Plugin::Processor::SOURCE; }
+bool GenericProcessor::isSink() const { return getProcessorType() == Plugin::Processor::SINK; }
+bool GenericProcessor::isSplitter() const { return getProcessorType() == Plugin::Processor::SPLITTER; }
+bool GenericProcessor::isMerger() const { return getProcessorType() == Plugin::Processor::MERGER; }
+bool GenericProcessor::isAudioMonitor() const { return getProcessorType() == Plugin::Processor::AUDIO_MONITOR; }
+bool GenericProcessor::isUtility() const { return getProcessorType() == Plugin::Processor::UTILITY; }
+bool GenericProcessor::isRecordNode() const { return getProcessorType() == Plugin::Processor::RECORD_NODE; }
+bool GenericProcessor::isEmpty() const { return getProcessorType() == Plugin::Processor::EMPTY; }
+
+Plugin::Processor::Type GenericProcessor::getProcessorType() const
 {
-	m_processorType = processorType;
+    return m_processorType;
 }
 
-
-//<DEPRECATED>
-// ==================================================================
-const String GenericProcessor::getInputChannelName(int channelIndex) const { return GenericProcessor::m_unusedNameString; }
-const String GenericProcessor::getOutputChannelName(int channelIndex) const { return GenericProcessor::m_unusedNameString; }
-// ==================================================================
-
-void GenericProcessor::getEventChannelNames(StringArray& Names) { }
-
-const String GenericProcessor::getProgramName(int index)   { return ""; }
-const String GenericProcessor::getName() const              { return m_name; }
-
-int GenericProcessor::getCurrentChannel() const { return currentChannel; }
-
-PluginProcessorType GenericProcessor::getProcessorType() const { return m_processorType; }
-
-bool GenericProcessor::hasEditor() const { return false; }
-
-bool GenericProcessor::isInputChannelStereoPair(int index) const { return true; }
-bool GenericProcessor::isOutputChannelStereoPair(int index) const { return true; }
-
-bool GenericProcessor::acceptsMidi() const  { return true; }
-bool GenericProcessor::producesMidi() const { return true; }
-
-bool GenericProcessor::silenceInProducesSilenceOut() const  { return false; }
-
-bool GenericProcessor::stillHasSource() const { return true; }
-
-bool GenericProcessor::isParameterAutomatable(int parameterIndex) const { return false; }
-bool GenericProcessor::isMetaParameter(int parameterIndex) const { return false; }
-
-bool GenericProcessor::canSendSignalTo(GenericProcessor*) const { return true; }
-
-bool GenericProcessor::isReady()                { return isEnabled; }
-bool GenericProcessor::isEnabledState() const   { return isEnabled; }
-
-bool GenericProcessor::isGeneratesTimestamps() const { return false; }
-
-bool GenericProcessor::isFilter()        const  { return getProcessorType() == PROCESSOR_TYPE_FILTER; }
-bool GenericProcessor::isSource()        const  { return getProcessorType() == PROCESSOR_TYPE_SOURCE; }
-bool GenericProcessor::isSink()          const  { return getProcessorType() == PROCESSOR_TYPE_SINK; }
-bool GenericProcessor::isSplitter()      const  { return getProcessorType() == PROCESSOR_TYPE_SPLITTER; }
-bool GenericProcessor::isMerger()        const  { return getProcessorType() == PROCESSOR_TYPE_MERGER; }
-bool GenericProcessor::isUtility()       const  { return getProcessorType() == PROCESSOR_TYPE_UTILITY; }
-bool GenericProcessor::isRecordNode()    const  { return getProcessorType() == PROCESSOR_TYPE_RECORD_NODE; }
-
-int GenericProcessor::getNumParameters()    { return parameters.size(); }
-int GenericProcessor::getNumPrograms()      { return 0; }
-int GenericProcessor::getCurrentProgram()   { return 0; }
-
-int GenericProcessor::getNumInputs() const                  { return settings.numInputs; }
-int GenericProcessor::getNumOutputs() const                 { return settings.numOutputs; }
-int GenericProcessor::getNumOutputs(int subProcessorIdx) const
+String GenericProcessor::getProcessorTypeString() const
 {
-	uint32 sourceId = getProcessorFullId(nodeId, subProcessorIdx);
-	try
-	{
-		return dataChannelMap.at(sourceId).size();
-	}
-	catch (...)
-	{
-		return 0;
-	}
+    if (isSource())
+        return "Source";
+    else if (isSink())
+        return "Sink";
+    else if (isFilter())
+        return "Filter";
+    else if (isUtility())
+        return "Utility";
+    else
+        return "Empty";
 }
 
-int GenericProcessor::getDefaultNumDataOutputs(DataChannel::DataChannelTypes, int) const        { return 0; }
+Plugin::Processor::Type GenericProcessor::typeFromString (String typeName)
+{
+    if (typeName.equalsIgnoreCase ("Source"))
+        return Plugin::Processor::SOURCE;
+    else if (typeName.equalsIgnoreCase ("Filter"))
+        return Plugin::Processor::FILTER;
+    else if (typeName.equalsIgnoreCase ("Sink"))
+        return Plugin::Processor::SINK;
+    else if (typeName.equalsIgnoreCase ("Utility"))
+        return Plugin::Processor::UTILITY;
+    else
+        return Plugin::Processor::INVALID;
+}
 
-int GenericProcessor::getNodeId() const                     { return nodeId; }
-int GenericProcessor::getTotalNumberOfChannels() const      { return dataChannelArray.size() + eventChannelArray.size() + spikeChannelArray.size(); }
+int GenericProcessor::getNumInputs() const
+{
+    if (sourceNode != nullptr)
+    {
+        return continuousChannels.size();
+    }
+    else
+    {
+        return 0;
+    }
+}
 
-double GenericProcessor::getTailLengthSeconds() const       { return 1.0f; }
+int GenericProcessor::getNumOutputs() const
+{
+    return continuousChannels.size();
+}
 
-float GenericProcessor::getParameter(int parameterIndex)   { return 1.0; }
-float GenericProcessor::getDefaultSampleRate() const        { return 44100.0; }
-float GenericProcessor::getSampleRate(int) const               { return getDefaultSampleRate(); }
-float GenericProcessor::getDefaultBitVolts() const          { return 1.0; }
-float GenericProcessor::getBitVolts(int) const				{ return getDefaultBitVolts(); }
-float GenericProcessor::getBitVolts(const DataChannel* chan) const   { return 1.0; }
+int GenericProcessor::getNumOutputsForStream (int streamIdx) const
+{
+    return dataStreams[streamIdx]->getChannelCount();
+}
+
+int GenericProcessor::getNodeId() const { return nodeId; }
+
+float GenericProcessor::getDefaultSampleRate() const { return 44100.0; }
+float GenericProcessor::getSampleRate (int) const { return getDefaultSampleRate(); }
 
 GenericProcessor* GenericProcessor::getSourceNode() const { return sourceNode; }
-GenericProcessor* GenericProcessor::getDestNode()   const { return destNode; }
+GenericProcessor* GenericProcessor::getDestNode() const { return destNode; }
 
-int GenericProcessor::getNumSubProcessors() const { return 1; }
+int GenericProcessor::getNumDataStreams() const { return dataStreams.size(); }
 
-GenericEditor* GenericProcessor::getEditor() const { return editor; }
+GenericEditor* GenericProcessor::getEditor() const { return editor.get(); }
 
-AudioSampleBuffer* GenericProcessor::getContinuousBuffer() const { return 0; }
-MidiBuffer* GenericProcessor::getEventBuffer() const             { return 0; }
+AudioBuffer<float>* GenericProcessor::getContinuousBuffer() const { return 0; }
+MidiBuffer* GenericProcessor::getEventBuffer() const { return 0; }
 
-void GenericProcessor::switchIO(int)   { }
-void GenericProcessor::switchIO()       { }
+void GenericProcessor::switchIO (int) {}
+void GenericProcessor::switchIO() {}
 
-void GenericProcessor::setPathToProcessor(GenericProcessor* p)   { }
-void GenericProcessor::setMergerSourceNode(GenericProcessor* sn)  { }
-void GenericProcessor::setSplitterDestNode(GenericProcessor* dn)  { }
+void GenericProcessor::setPathToProcessor (GenericProcessor* p) {}
+void GenericProcessor::setMergerSourceNode (GenericProcessor* sn) {}
+void GenericProcessor::setSplitterDestNode (GenericProcessor* dn) {}
 
-void GenericProcessor::startRecording() { }
-void GenericProcessor::stopRecording()  { }
+bool GenericProcessor::startAcquisition() { return true; }
+bool GenericProcessor::stopAcquisition() { return true; }
 
-void GenericProcessor::updateSettings() { }
-
-void GenericProcessor::enableCurrentChannel(bool) {}
-
-void GenericProcessor::handleEvent(const EventChannel* eventInfo, const MidiMessage& event, int samplePosition) {}
-
-void GenericProcessor::handleSpike(const SpikeChannel* spikeInfo, const MidiMessage& event, int samplePosition) {}
-
-void GenericProcessor::handleTimestampSyncTexts(const MidiMessage& event) {};
-
-void GenericProcessor::setEnabledState(bool t)
-{
-	isEnabled = t;
-    
-    if (isEnabled)
-        getEditor()->enable();
-    else
-        getEditor()->disable();
-}
-
-bool GenericProcessor::enableProcessor()
-{
-	m_lastProcessTime = Time::getHighResolutionTicks();
-	return enable();
-}
-
-bool GenericProcessor::disableProcessor()
-{
-	return disable();
-}
-
-bool GenericProcessor::enable()
-{
-	return isEnabled;
-}
-
-bool GenericProcessor::disable()
-{
-	return true;
-}
-
-GenericProcessor::DefaultEventInfo::DefaultEventInfo(EventChannel::EventChannelTypes t, unsigned int c, unsigned int l, float s)
-	:type(t),
-	nChannels(c),
-	length(l),
-	sampleRate(s)
+GenericProcessor::DefaultEventInfo::DefaultEventInfo (EventChannel::Type t, unsigned int c, unsigned int l, float s)
+    : type (t),
+      nChannels (c),
+      length (l),
+      sampleRate (s)
 {
 }
 
 GenericProcessor::DefaultEventInfo::DefaultEventInfo()
-	:type(EventChannel::INVALID),
-	nChannels(0),
-	length(0),
-	sampleRate(44100)
-{}
-
-uint32 GenericProcessor::getProcessorFullId(uint16 sid, uint16 subid)
+    : type (EventChannel::INVALID),
+      nChannels (0),
+      length (0),
+      sampleRate (44100)
 {
-	return (uint32(sid) << 16) + subid;
-}
-
-uint16 GenericProcessor::getNodeIdFromFullId(uint32 fid)
-{
-	return (fid & 0xFFFF0000 ) >> 16;
-}
-
-uint16 GenericProcessor::getSubProcessorFromFullId(uint32 fid)
-{
-	return (fid & 0x0000FFFF);
-}
-
-int64 GenericProcessor::getLastProcessedsoftwareTime() const
-{
-	return m_lastProcessTime;
-}
-
-void ChannelCreationIndexes::clearChannelCreationCounts()
-{
-	dataChannelCount = 0;
-	dataChannelTypeCount.clear();
-	eventChannelCount = 0;
-	eventChannelTypeCount.clear();
-	spikeChannelCount = 0;
-	spikeChannelTypeCount.clear();
 }

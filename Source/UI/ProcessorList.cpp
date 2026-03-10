@@ -1,790 +1,868 @@
 /*
-	 ------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-	 This file is part of the Open Ephys GUI
-	 Copyright (C) 2014 Open Ephys
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
 
-	 ------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-	 This program is free software: you can redistribute it and/or modify
-	 it under the terms of the GNU General Public License as published by
-	 the Free Software Foundation, either version 3 of the License, or
-	 (at your option) any later version.
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
 
-	 This program is distributed in the hope that it will be useful,
-	 but WITHOUT ANY WARRANTY; without even the implied warranty of
-	 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-	 GNU General Public License for more details.
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
 
-	 You should have received a copy of the GNU General Public License
-	 along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
- */
-
+*/
 
 #include "ProcessorList.h"
 #include <stdio.h>
 
-#include "UIComponent.h"
 #include "../AccessClass.h"
-#include "../Processors/ProcessorManager/ProcessorManager.h"
 #include "../Processors/ProcessorGraph/ProcessorGraph.h"
+#include "../Processors/ProcessorManager/ProcessorManager.h"
+#include "UIComponent.h"
 
 #include "../Utils/Utils.h"
+#include "LookAndFeel/CustomLookAndFeel.h"
 
-
-enum colorIds
+ProcessorList::ProcessorList (Viewport* v) : viewport (v),
+                                             isDragging (false),
+                                             totalHeight (800),
+                                             itemHeight (32),
+                                             subItemHeight (22),
+                                             xBuffer (1),
+                                             yBuffer (1),
+                                             hoverItem (nullptr),
+                                             maximumNameOffset (0)
 {
-	PROCESSOR_COLOR = 801,
-	FILTER_COLOR = 802,
-	SINK_COLOR = 803,
-	SOURCE_COLOR = 804,
-	UTILITY_COLOR = 805,
-	RECORD_COLOR = 806,
-	AUDIO_COLOR = 807
-};
+    listFontLight = FontOptions ("CP Mono", "Light", 25);
+    listFontPlain = FontOptions ("CP Mono", "Plain", 20);
 
-	ProcessorList::ProcessorList()
-: isDragging(false), totalHeight(800), itemHeight(32), subItemHeight(22),
-	xBuffer(1), yBuffer(1)
-{
+    ProcessorListItem* sources = new ProcessorListItem ("Sources");
+    ProcessorListItem* filters = new ProcessorListItem ("Filters");
+    ProcessorListItem* sinks = new ProcessorListItem ("Sinks");
+    ProcessorListItem* utilities = new ProcessorListItem ("Utilities");
+    ProcessorListItem* record = new ProcessorListItem ("Recording");
 
-	listFontLight = Font("Default Light", 25, Font::plain);
-	listFontPlain = Font("Default", 20, Font::plain);
+    baseItem = std::make_unique<ProcessorListItem> ("Processors");
+    baseItem->addSubItem (sources);
+    baseItem->addSubItem (filters);
+    baseItem->addSubItem (sinks);
+    baseItem->addSubItem (utilities);
+    baseItem->addSubItem (record);
 
-	setColour(PROCESSOR_COLOR, Colour(59, 59, 59));
-	setColour(FILTER_COLOR, Colour(0, 174, 239));
-	setColour(SINK_COLOR, Colour(0, 166, 81));
-	setColour(SOURCE_COLOR, Colour(241, 90, 41));
-	setColour(UTILITY_COLOR, Colour(147, 149, 152));
-	setColour(RECORD_COLOR, Colour(255, 0, 0));
-	setColour(AUDIO_COLOR, Colour(0,0,0));
+    baseItem->setParentName ("Processors");
 
-	ProcessorListItem* sources = new ProcessorListItem("Sources");
-	ProcessorListItem* filters = new ProcessorListItem("Filters");
-	ProcessorListItem* sinks = new ProcessorListItem("Sinks");
-	ProcessorListItem* utilities = new ProcessorListItem("Utilities");
-	ProcessorListItem* record = new ProcessorListItem("Recording");
-	//TODO:
-	//ProcessorListItem* audio = new ProcessorListItem("Audio");
+    for (int n = 0; n < baseItem->getNumSubItems(); n++)
+    {
+        const String category = baseItem->getSubItem (n)->getName();
+        baseItem->getSubItem (n)->setParentName (category);
+        for (int m = 0; m < baseItem->getSubItem (n)->getNumSubItems(); m++)
+        {
+            baseItem->getSubItem (n)->getSubItem (m)->setParentName (category);
+        }
+    }
 
+    openArrowPath.addTriangle (5, 10, 0, 0, 10, 0);
+    closedArrowPath.addTriangle (10, 10, 0, 5, 10, 0);
 
+    arrowButton = std::make_unique<CustomArrowButton> (0.0f, 20.0f);
+    arrowButton->setToggleState (true, dontSendNotification);
+    arrowButton->setClickingTogglesState (false);
+    arrowButton->setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (arrowButton.get());
 
-	baseItem = new ProcessorListItem("Processors");
-	baseItem->addSubItem(sources);
-	baseItem->addSubItem(filters);
-	baseItem->addSubItem(sinks);
-	baseItem->addSubItem(utilities);
-	baseItem->addSubItem(record);
-	//TODO:
-	//baseItem->addSubItem(audio);
+    searchButton = std::make_unique<ShapeButton> ("Search", Colours::transparentBlack, Colours::transparentBlack, Colours::transparentBlack);
+    searchButton->setOutline (findColour (ThemeColours::controlPanelText), 1.0f);
+    String searchIconPath = "M15 15m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M18.5 18.5l2.5 2.5 M4 6h16 M4 12h4 M4 18h4";
+    searchButton->setShape (Drawable::parseSVGPath (searchIconPath), true, true, false);
+    searchButton->setClickingTogglesState (false);
+    searchButton->onClick = [this]
+    {
+        searchField->setVisible (true);
+        searchField->grabKeyboardFocus();
+    };
+    addAndMakeVisible (searchButton.get());
 
-	// set parent names / colors
-	baseItem->setParentName("Processors");
-
-
-	for (int n = 0; n < baseItem->getNumSubItems(); n++)
-	{
-		const String category = baseItem->getSubItem(n)->getName();
-		baseItem->getSubItem(n)->setParentName(category);
-		for (int m = 0; m < baseItem->getSubItem(n)->getNumSubItems(); m++)
-		{
-			baseItem->getSubItem(n)->getSubItem(m)->setParentName(category);// = category;
-		}
-	}
-}
-
-ProcessorList::~ProcessorList()
-{
-
+    searchField = std::make_unique<TextEditor>();
+    searchField->setTextToShowWhenEmpty ("Search...", Colours::grey);
+    searchField->setFont (FontOptions ("Fira Code", "Regular", 16.0f));
+    searchField->setJustification (Justification::centredLeft);
+    searchField->setPopupMenuEnabled (false);
+    searchField->onTextChange = [this]
+    {
+        searchText = searchField->getText();
+        repaint();
+    };
+    searchField->onEscapeKey = [this]
+    {
+        searchField->setText ("");
+        searchField->setVisible (false);
+    };
+    searchField->onFocusLost = [this]
+    {
+        searchField->setText ("");
+        searchField->setVisible (false);
+    };
+    addChildComponent (searchField.get());
 }
 
 void ProcessorList::resized()
 {
-	setBounds(0,0,195,getTotalHeight());
+    setBounds (0, 0, 195, getTotalHeight());
+    searchField->setBounds (0, 0, getWidth(), itemHeight);
+    searchButton->setBounds (getWidth() - 45, (itemHeight / 2) - 8, 16, 16);
+    arrowButton->setBounds (getWidth() - 25, (itemHeight / 2) - 10, 20, 20);
 }
 
+void ProcessorList::timerCallback()
+{
+    maximumNameOffset += 1;
 
+    repaint();
+}
+
+void ProcessorList::lookAndFeelChanged()
+{
+    searchButton->setOutline (findColour (ThemeColours::controlPanelText), 1.0f);
+}
 
 bool ProcessorList::isOpen()
 {
-	return baseItem->isOpen();
+    return baseItem->isOpen();
 }
 
-void ProcessorList::paint(Graphics& g)
+void ProcessorList::paint (Graphics& g)
 {
-
-	drawItems(g);
-
-	///drawButton(g, true);
-
+    g.fillAll (Colours::black);
+    drawItems (g);
 }
 
-
-void ProcessorList::drawItems(Graphics& g)
+void ProcessorList::drawItems (Graphics& g)
 {
-	totalHeight = yBuffer + itemHeight;
+    totalHeight = yBuffer + itemHeight;
 
-	category = baseItem->getName();
+    category = baseItem->getName();
 
-	drawItem(g, baseItem);
+    g.setOrigin (0, yBuffer);
+    drawItem (g, baseItem.get());
 
-	if (baseItem->isOpen())
-	{
-		for (int n = 0; n < baseItem->getNumSubItems(); n++)
-		{
-			setViewport(g, baseItem->hasSubItems());
-			category = baseItem->getSubItem(n)->getName();
-			drawItem(g, baseItem->getSubItem(n));
+    if (baseItem->isOpen())
+    {
+        for (int n = 0; n < baseItem->getNumSubItems(); n++)
+        {
+            setViewport (g, baseItem->hasSubItems());
+            category = baseItem->getSubItem (n)->getName();
+            drawItem (g, baseItem->getSubItem (n));
 
-			if (baseItem->getSubItem(n)->isOpen())
-			{
-				for (int m = 0; m < baseItem->getSubItem(n)->getNumSubItems(); m++)
-				{
+            if (baseItem->getSubItem (n)->isOpen())
+            {
+                for (int m = 0; m < baseItem->getSubItem (n)->getNumSubItems(); m++)
+                {
+                    ProcessorListItem* subSubItem = baseItem->getSubItem (n)->getSubItem (m);
+                    if (subSubItem->getName().containsIgnoreCase (searchText) || searchText.isEmpty())
+                    {
+                        setViewport (g, subSubItem->hasSubItems());
+                        drawItem (g, subSubItem);
+                    }
+                }
+            }
+        }
 
-					setViewport(g, baseItem->
-							getSubItem(n)->
-							getSubItem(m)->
-							hasSubItems());
-					drawItem(g, baseItem->getSubItem(n)->getSubItem(m));
-
-				}
-			}
-		}
-	}
-
-	if (isOpen())
-		setSize(getWidth(),totalHeight);
-
-	//resized();
-
+        totalHeight += yBuffer;
+        setSize (getWidth(), totalHeight);
+    }
 }
 
-void ProcessorList::drawItem(Graphics& g, ProcessorListItem* item)
+void ProcessorList::drawItem (Graphics& g, ProcessorListItem* item)
 {
+    Colour c = getLookAndFeel().findColour (item->colourId);
 
-	Colour c = findColour(item->colorId);
+    g.setColour (c);
 
-	g.setColour(c);
+    if (item->hasSubItems())
+        g.fillRect (1, 0, getWidth() - 2, itemHeight);
+    else
+        g.fillRect (1, 10, getWidth() - 2, subItemHeight);
 
-	if (item->hasSubItems())
-		g.fillRect(1.0, 0.0, getWidth()-2, itemHeight);
-	else
-		g.fillRect(1.0, 10.0, getWidth()-2, subItemHeight);
-
-	drawItemName(g,item);
-
-	if (item->hasSubItems())
-	{
-		drawButton(g, item->isOpen());
-	}
+    drawItemName (g, item);
 }
 
-void ProcessorList::drawItemName(Graphics& g, ProcessorListItem* item)
+void ProcessorList::drawItemName (Graphics& g, ProcessorListItem* item)
 {
+    if (item->getName().equalsIgnoreCase ("Processors"))
+        g.setColour (findColour (ThemeColours::controlPanelText));
+    else
+        g.setColour (Colours::white);
 
-	String name;
+    float offsetX, offsetY;
 
-	g.setColour(Colours::white);
-	g.setFont(listFontPlain);
+    if (item->getNumSubItems() == 0)
+    {
+        String name = item->getName();
 
-	float offsetX, offsetY;
+        float scrollbarOffset = 0.0f;
+        float maxWidth = getWidth();
 
-	if (item->getNumSubItems() == 0)
-	{
-		if (item->isSelected())
-		{
-			g.drawText(">", 5, 5, getWidth()-9, itemHeight, Justification::left, false);
-			// glRasterPos2f(9.0/getWidth(),0.72);
-			// getFont(cpmono_plain)->FaceSize(15);
-			// getFont(cpmono_plain)->Render(">");
-		}
+        offsetX = 20.0f;
 
-		name = item->getName();
+        g.setFont (listFontPlain);
 
-		offsetX = 20.0f;
+        if (item == hoverItem)
+        {
+            maxWidth = GlyphArrangement::getStringWidth (g.getCurrentFont(), name) + 5.0f;
 
-		offsetY = 0.72f;
-	}
-	else
-	{
-		name = item->getName().toUpperCase();
-		offsetX = 5.0f;
-		offsetY = 0.75f;
-	}
+            if (maxWidth + 25 < getWidth() - scrollbarOffset)
+            {
+                maximumNameOffset = 0;
+                stopTimer();
+            }
+            else if (maximumNameOffset + getWidth() > maxWidth + 25 + scrollbarOffset)
+            {
+                stopTimer();
+            }
 
-	if (item->getNumSubItems() == 0)
-	{
-		g.setFont(listFontPlain);
-		g.drawText(name, offsetX, 5, getWidth()-offsetX, itemHeight, Justification::left, false);
+            offsetX -= maximumNameOffset;
+        }
 
-	}
-	else
-	{
-		g.setFont(listFontLight);
-		g.drawText(name, offsetX, 0, getWidth()-offsetX, itemHeight, Justification::left, false);
-	}
+        offsetY = 0.72f;
 
+        if (item->isSelected())
+        {
+            g.drawText (">", offsetX - 15, 5, getWidth() - 9, itemHeight, Justification::left, false);
+        }
+        g.drawText (name, offsetX, 5, maxWidth, itemHeight, Justification::left, false);
+    }
+    else
+    {
+        String name = item->getName().toUpperCase();
+        offsetX = 5.0f;
+        offsetY = 0.75f;
 
-}
+        g.setFont (listFontLight);
+        g.drawText (name, offsetX, 0, getWidth(), itemHeight, Justification::left, false);
 
-void ProcessorList::drawButton(Graphics& g, bool isOpen)
-{
+        if (! item->getName().equalsIgnoreCase ("Processors"))
+        {
+            g.setColour (Colours::black.withAlpha (0.25f));
 
-
-
-	// glColor4f(1.0f,1.0f,1.0f,1.0f);
-	// glLineWidth(1.0f);
-	// glBegin(GL_LINE_LOOP);
-
-	// if (isOpen)
-	// {
-	// 	glVertex2f(0.875,0.35);
-	// 	glVertex2f(0.9,0.65);
-	// } else {
-	// 	glVertex2f(0.925,0.65);
-	// 	glVertex2f(0.875,0.5);
-	// }
-	// glVertex2f(0.925,0.35);
-	// glEnd();
-
+            if (item->isOpen())
+            {
+                g.fillPath (openArrowPath, AffineTransform::translation (getWidth() - 20, itemHeight / 2 - 5));
+            }
+            else
+            {
+                g.fillPath (closedArrowPath, AffineTransform::translation (getWidth() - 20, itemHeight / 2 - 5));
+            }
+        }
+    }
 }
 
 void ProcessorList::clearSelectionState()
 {
-	baseItem->setSelected(false);
+    baseItem->setSelected (false);
 
-	for (int n = 0; n < baseItem->getNumSubItems(); n++)
-	{
-		baseItem->getSubItem(n)->setSelected(false);
+    for (int n = 0; n < baseItem->getNumSubItems(); n++)
+    {
+        baseItem->getSubItem (n)->setSelected (false);
 
-		for (int m = 0; m < baseItem->getSubItem(n)->getNumSubItems(); m++)
-		{
-			baseItem->getSubItem(n)->getSubItem(m)->setSelected(false);
-		}
-	}
+        for (int m = 0; m < baseItem->getSubItem (n)->getNumSubItems(); m++)
+        {
+            baseItem->getSubItem (n)->getSubItem (m)->setSelected (false);
+        }
+    }
 }
 
-ProcessorListItem* ProcessorList::getListItemForYPos(int y)
+ProcessorListItem* ProcessorList::getListItemForYPos (int y)
 {
-	int bottom = (yBuffer + itemHeight); // - getScrollAmount();
+    int bottom = (yBuffer + itemHeight);
 
-LOGDD("Bottom: ", bottom);
-LOGDD("Y coordinate: ", y);
+    if (y < bottom)
+    {
+        return baseItem.get();
+    }
+    else
+    {
+        if (baseItem->isOpen())
+        {
+            for (int n = 0; n < baseItem->getNumSubItems(); n++)
+            {
+                bottom += (yBuffer + itemHeight);
 
-	if (y < bottom)
-	{
-		return baseItem;
+                if (y < bottom)
+                {
+                    return baseItem->getSubItem (n);
+                }
 
-	}
-	else
-	{
+                if (baseItem->getSubItem (n)->isOpen())
+                {
+                    for (int m = 0; m < baseItem->getSubItem (n)->getNumSubItems(); m++)
+                    {
+                        ProcessorListItem* subSubItem = baseItem->getSubItem (n)->getSubItem (m);
+                        if (subSubItem->getName().containsIgnoreCase (searchText) || searchText.isEmpty())
+                        {
+                            bottom += (yBuffer + subItemHeight);
 
-		if (baseItem->isOpen())
-		{
-			for (int n = 0; n < baseItem->getNumSubItems(); n++)
-			{
-				bottom += (yBuffer + itemHeight);
+                            if (y < bottom)
+                            {
+                                return baseItem->getSubItem (n)->getSubItem (m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-				if (y < bottom)
-				{
-					return baseItem->getSubItem(n);
-				}
-
-				if (baseItem->getSubItem(n)->isOpen())
-				{
-					for (int m = 0; m < baseItem->getSubItem(n)->getNumSubItems(); m++)
-					{
-						bottom += (yBuffer + subItemHeight);
-
-						if (y < bottom)
-						{
-							return baseItem->getSubItem(n)->getSubItem(m);
-						}
-
-					}
-				}
-			}
-		}
-
-	}
-
-	return 0;
-
+    return 0;
 }
 
-void ProcessorList::setViewport(Graphics& g, bool hasSubItems)
+void ProcessorList::setViewport (Graphics& g, bool hasSubItems)
 {
+    int height;
 
-	int height;
+    if (hasSubItems)
+    {
+        height = itemHeight;
+    }
+    else
+    {
+        height = subItemHeight;
+    }
 
-	if (hasSubItems)
-	{
-		height = itemHeight;
-	}
-	else
-	{
-		height = subItemHeight;
-	}
+    g.setOrigin (0, yBuffer + height);
 
-	g.setOrigin(0, yBuffer + height); //xBuffer, getHeight()-(totalHeight) - height + getScrollAmount());
-
-
-	totalHeight += yBuffer + height;
-
-LOGDD(totalHeight);
+    totalHeight += yBuffer + height;
 }
 
 int ProcessorList::getTotalHeight()
 {
-	return totalHeight;
+    return totalHeight;
 }
 
 void ProcessorList::toggleState()
 {
-	ProcessorListItem* fli = getListItemForYPos(0);
-	fli->reverseOpenState();
-	AccessClass::getUIComponent()->childComponentChanged();
-	repaint();
+    ProcessorListItem* fli = getListItemForYPos (0);
+    fli->reverseOpenState();
+    LOGC ("Processor List - Toggling state of ", fli->getName());
+    arrowButton->setToggleState (fli->isOpen(), dontSendNotification);
+    searchButton->setVisible (fli->isOpen());
+    AccessClass::getUIComponent()->childComponentChanged();
+    repaint();
 }
 
-void ProcessorList::mouseDown(const MouseEvent& e)
+void ProcessorList::mouseDown (const MouseEvent& e)
 {
+    isDragging = false;
 
-	isDragging = false;
+    juce::Point<int> pos = e.getPosition();
+    int xcoord = pos.getX();
+    int ycoord = pos.getY();
 
-	juce::Point<int> pos = e.getPosition();
-	int xcoord = pos.getX();
-	int ycoord = pos.getY();
+    ProcessorListItem* listItem = getListItemForYPos (ycoord);
 
-LOGDD(xcoord, " ", ycoord);
+    if (listItem != 0)
+    {
+        LOGA ("Processor List Selecting: ", listItem->getName());
 
-	ProcessorListItem* listItem = getListItemForYPos(ycoord);
+        if (! listItem->hasSubItems())
+        {
+            clearSelectionState();
+            listItem->setSelected (true);
+        }
+    }
 
-	if (listItem != 0)
-	{
-LOGDD("Selecting: ", listItem->getName());
-		if (!listItem->hasSubItems())
-		{
-			clearSelectionState();
-			listItem->setSelected(true);
-		}
+    if (listItem != 0)
+    {
+        if (xcoord < getWidth())
+        {
+            if (e.mods.isRightButtonDown() || e.mods.isCtrlDown())
+            {
+                if (listItem->getName().equalsIgnoreCase ("Sources"))
+                {
+                    currentColour = ProcessorColour::IDs::SOURCE_COLOUR;
+                }
+                else if (listItem->getName().equalsIgnoreCase ("Filters"))
+                {
+                    currentColour = ProcessorColour::IDs::FILTER_COLOUR;
+                }
+                else if (listItem->getName().equalsIgnoreCase ("Utilities"))
+                {
+                    currentColour = ProcessorColour::IDs::UTILITY_COLOUR;
+                }
+                else if (listItem->getName().equalsIgnoreCase ("Sinks"))
+                {
+                    currentColour = ProcessorColour::IDs::SINK_COLOUR;
+                }
+                else if (listItem->getName().equalsIgnoreCase ("Recording"))
+                {
+                    currentColour = ProcessorColour::IDs::RECORD_COLOUR;
+                }
+                else
+                {
+                    return;
+                }
 
-	}
-	else
-	{
-LOGDD("No selection.");
-	}
+                int options = 0;
+                options += (1 << 1); // showColourAtTop
+                options += (1 << 2); // editableColour
+                options += (1 << 4); // showColourSpace
 
-	if (listItem != 0)
-	{
-		if (xcoord < getWidth())
-		{
-			if (e.mods.isRightButtonDown() || e.mods.isCtrlDown())
-			{
+                auto* colourSelector = new ColourSelector (options);
+                colourSelector->setName ("background");
+                colourSelector->setCurrentColour (getLookAndFeel().findColour (currentColour));
+                colourSelector->addChangeListener (this);
+                colourSelector->addChangeListener (AccessClass::getProcessorGraph());
+                colourSelector->setColour (ColourSelector::backgroundColourId, Colours::lightgrey);
+                colourSelector->setSize (250, 270);
 
-				if (listItem->getName().equalsIgnoreCase("Sources"))
-				{
-					currentColor = SOURCE_COLOR;
-				}
-				else if (listItem->getName().equalsIgnoreCase("Filters"))
-				{
-					currentColor = FILTER_COLOR;
-				}
-				else if (listItem->getName().equalsIgnoreCase("Utilities"))
-				{
-					currentColor = UTILITY_COLOR;
-				}
-				else if (listItem->getName().equalsIgnoreCase("Sinks"))
-				{
-					currentColor = SINK_COLOR;
-				}
-				else if (listItem->getName().equalsIgnoreCase("Record Node"))
-				{
-					currentColor = RECORD_COLOR;
-				}
-				else
-				{
-					return;
-				}
+                juce::Rectangle<int> rect = juce::Rectangle<int> (e.getScreenPosition().getX(),
+                                                                  e.getScreenPosition().getY(),
+                                                                  1,
+                                                                  1);
 
-				int options=0;
-				options += (0 << 0); // showAlpha
-				options += (0 << 1); // showColorAtTop
-				options += (0 << 2); // showSliders
-				options += (1 << 3); // showColourSpace
+                CallOutBox& myBox = CallOutBox::launchAsynchronously (std::unique_ptr<Component> (colourSelector),
+                                                                      rect,
+                                                                      nullptr);
+            }
+            else
+            {
+                listItem->reverseOpenState();
+            }
+        }
 
-				ColourSelector colourSelector(options);
-				colourSelector.setName("background");
-				colourSelector.setCurrentColour(findColour(currentColor));
-				colourSelector.addChangeListener(this);
-				colourSelector.addChangeListener(AccessClass::getProcessorGraph());
-				colourSelector.setColour(ColourSelector::backgroundColourId, Colours::transparentBlack);
-				colourSelector.setSize(300, 275);
+        if (listItem == baseItem.get())
+        {
+            arrowButton->setToggleState (listItem->isOpen(), dontSendNotification);
+            searchButton->setVisible (listItem->isOpen());
+            AccessClass::getUIComponent()->childComponentChanged();
+        }
+    }
 
-				juce::Rectangle<int> rect = juce::Rectangle<int>(0,0,10,10);
-
-				CallOutBox callOut(colourSelector, rect, nullptr);
-				callOut.setTopLeftPosition(e.getScreenX(), e.getScreenY());
-				callOut.setArrowSize(0.0f);
-
-				callOut.runModalLoop();
-
-			}
-			else
-			{
-				listItem->reverseOpenState();
-			}
-		}
-
-		if (listItem == baseItem)
-		{
-			if (listItem->isOpen())
-			{
-				AccessClass::getUIComponent()->childComponentChanged();
-			}
-			else
-			{
-				AccessClass::getUIComponent()->childComponentChanged();
-				// totalHeight = itemHeight + 2*yBuffer;
-			}
-
-		}
-	}
-
-	repaint();
+    repaint();
 }
 
-void ProcessorList::changeListenerCallback(ChangeBroadcaster* source)
+void ProcessorList::changeListenerCallback (ChangeBroadcaster* source)
 {
-	ColourSelector* cs = dynamic_cast <ColourSelector*>(source);
+    ColourSelector* cs = dynamic_cast<ColourSelector*> (source);
 
-	setColour(currentColor, cs->getCurrentColour());
+    getLookAndFeel().setColour (currentColour, cs->getCurrentColour());
 
-	repaint();
-
+    repaint();
 }
 
-void ProcessorList::mouseDrag(const MouseEvent& e)
+void ProcessorList::mouseMove (const MouseEvent& e)
 {
+    if (e.getMouseDownX() < getWidth() && ! (isDragging))
+    {
+        ProcessorListItem* listItem = getListItemForYPos (e.getMouseDownY());
 
-	if (e.getMouseDownX() < getWidth() && !(isDragging))
-	{
-
-		ProcessorListItem* listItem = getListItemForYPos(e.getMouseDownY());
-
-		if (listItem != 0)
-		{
-
-			if (!listItem->hasSubItems())
-			{
-				isDragging = true;
-
-				String b = listItem->getName();
-
-				const String dragDescription = b;
-
-LOGDD(dragDescription);
-
-				if (dragDescription.isNotEmpty())
-				{
-					DragAndDropContainer* const dragContainer
-						= DragAndDropContainer::findParentDragContainerFor(this);
-
-					if (dragContainer != 0)
-					{
-						//pos.setSize (pos.getWidth(), 10);
-
-						Image dragImage(Image::ARGB, 100, 15, true);
-
-						Graphics g(dragImage);
-						g.setColour(findColour(listItem->colorId));
-						g.fillAll();
-						g.setColour(Colours::white);
-						g.setFont(14);
-						g.drawSingleLineText(listItem->getName(),10,12);//,75,15,Justification::centredRight,true);
-
-						dragImage.multiplyAllAlphas(0.6f);
-
-						juce::Point<int> imageOffset(20,10);
-
-						Array<var> dragData;
-						dragData.add(true); // fromProcessorList
-						dragData.add(dragDescription); // processorName
-						dragData.add(listItem->processorType); // processorType
-						dragData.add(listItem->processorId);  // processorIndex
-						dragData.add(listItem->getParentName()); // libName
-
-						dragContainer->startDragging(dragData, this,
-								dragImage, true, &imageOffset);
-					}
-				}
-			}
-		}
-	}
-
+        if (hoverItem != listItem) // new hover item
+        {
+            hoverItem = listItem;
+            maximumNameOffset = 0;
+            startTimer (33);
+        }
+    }
 }
 
-void ProcessorList::saveStateToXml(XmlElement* xml)
+void ProcessorList::mouseExit (const MouseEvent& e)
 {
-	XmlElement* processorListState = xml->createNewChildElement("PROCESSORLIST");
+    hoverItem = nullptr;
+    maximumNameOffset = 0;
+    stopTimer();
+    isDragging = false;
 
-	for (int i = 0; i < 7; i++)
-	{
-		XmlElement* colorState = processorListState->createNewChildElement("COLOR");
-
-		int id;
-
-		switch (i)
-		{
-			case 0:
-				id = PROCESSOR_COLOR;
-				break;
-			case 1:
-				id = SOURCE_COLOR;
-				break;
-			case 2:
-				id = FILTER_COLOR;
-				break;
-			case 3:
-				id = SINK_COLOR;
-				break;
-			case 4:
-				id = UTILITY_COLOR;
-				break;
-			case 5: 
-				id = RECORD_COLOR;
-				break;
-			case 6:
-				id = AUDIO_COLOR;
-				break;
-			default:
-				// do nothing
-				;
-		}
-
-		Colour c = findColour(id);
-
-		colorState->setAttribute("ID", (int) id);
-		colorState->setAttribute("R", (int) c.getRed());
-		colorState->setAttribute("G", (int) c.getGreen());
-		colorState->setAttribute("B", (int) c.getBlue());
-
-	}
+    repaint();
 }
 
-void ProcessorList::loadStateFromXml(XmlElement* xml)
+void ProcessorList::mouseDrag (const MouseEvent& e)
 {
-	forEachXmlChildElement(*xml, xmlNode)
-	{
-		if (xmlNode->hasTagName("PROCESSORLIST"))
-		{
-			forEachXmlChildElement(*xmlNode, colorNode)
-			{
-				setColour(colorNode->getIntAttribute("ID"),
-						Colour(
-							colorNode->getIntAttribute("R"),
-							colorNode->getIntAttribute("G"),
-							colorNode->getIntAttribute("B")));
-			}
-		}
-	}
+    if (e.getMouseDownX() < getWidth() && ! (isDragging))
+    {
+        ProcessorListItem* listItem = getListItemForYPos (e.getMouseDownY());
 
-	repaint();
+        if (listItem != 0)
+        {
+            if (! listItem->hasSubItems())
+            {
+                isDragging = true;
 
-	AccessClass::getProcessorGraph()->refreshColors();
+                if (listItem->getName().isNotEmpty())
+                {
+                    DragAndDropContainer* const dragContainer = DragAndDropContainer::findParentDragContainerFor (this);
+
+                    if (dragContainer != 0)
+                    {
+                        ScaledImage dragImage (Image (Image::ARGB, 100, 15, true));
+
+                        LOGA ("Processor List - ", listItem->getName(), " drag start.");
+
+                        // Draw the drag image
+                        {
+                            Graphics g (dragImage.getImage());
+                            g.setColour (getLookAndFeel().findColour (listItem->colourId));
+                            g.fillAll();
+                            g.setColour (Colours::white);
+                            g.setFont (FontOptions (14.0f));
+                            g.drawSingleLineText (listItem->getName(), 10, 12);
+                        }
+
+                        dragImage.getImage().multiplyAllAlphas (0.6f);
+
+                        juce::Point<int> imageOffset (20, 10);
+
+                        Array<var> dragData;
+                        dragData.add (true); // fromProcessorList
+                        dragData.add (listItem->getName()); // pluginName
+                        dragData.add (listItem->index); // processorIndex
+                        dragData.add (listItem->pluginType); // pluginType
+                        dragData.add (listItem->processorType); // processorType
+
+                        dragContainer->startDragging (dragData, this, dragImage, true, &imageOffset);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void ProcessorList::saveStateToXml (XmlElement* xml)
+{
+    XmlElement* processorListState = xml->createNewChildElement ("PROCESSORLIST");
+
+    for (int i = 0; i < 7; i++)
+    {
+        XmlElement* colourState = processorListState->createNewChildElement ("COLOUR");
+
+        int id;
+
+        switch (i)
+        {
+            case 0:
+                id = ProcessorColour::IDs::PROCESSOR_COLOUR;
+                break;
+            case 1:
+                id = ProcessorColour::IDs::SOURCE_COLOUR;
+                break;
+            case 2:
+                id = ProcessorColour::IDs::FILTER_COLOUR;
+                break;
+            case 3:
+                id = ProcessorColour::IDs::SINK_COLOUR;
+                break;
+            case 4:
+                id = ProcessorColour::IDs::UTILITY_COLOUR;
+                break;
+            case 5:
+                id = ProcessorColour::IDs::RECORD_COLOUR;
+                break;
+            case 6:
+                id = ProcessorColour::IDs::AUDIO_COLOUR;
+                break;
+            default:
+                // do nothing
+                ;
+        }
+
+        Colour c = getLookAndFeel().findColour (id);
+
+        colourState->setAttribute ("ID", (int) id);
+        colourState->setAttribute ("R", (int) c.getRed());
+        colourState->setAttribute ("G", (int) c.getGreen());
+        colourState->setAttribute ("B", (int) c.getBlue());
+    }
+}
+
+void ProcessorList::loadStateFromXml (XmlElement* xml)
+{
+    for (auto* xmlNode : xml->getChildIterator())
+    {
+        if (xmlNode->hasTagName ("PROCESSORLIST"))
+        {
+            for (auto* colourNode : xmlNode->getChildIterator())
+            {
+                int ID = colourNode->getIntAttribute ("ID");
+
+                // Ignore the processor colour
+                if (ID == ProcessorColour::IDs::PROCESSOR_COLOUR)
+                    continue;
+
+                getLookAndFeel().setColour (ID,
+                                            Colour (
+                                                colourNode->getIntAttribute ("R"),
+                                                colourNode->getIntAttribute ("G"),
+                                                colourNode->getIntAttribute ("B")));
+            }
+        }
+    }
+
+    repaint();
+
+    AccessClass::getProcessorGraph()->refreshColours();
 }
 
 Array<Colour> ProcessorList::getColours()
 {
-	Array<Colour> c;
+    Array<Colour> c;
 
-	c.add(findColour(PROCESSOR_COLOR));
-	c.add(findColour(SOURCE_COLOR));
-	c.add(findColour(FILTER_COLOR));
-	c.add(findColour(SINK_COLOR));
-	c.add(findColour(UTILITY_COLOR));
-	c.add(findColour(RECORD_COLOR));
-	c.add(findColour(AUDIO_COLOR));
-	return c;
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::PROCESSOR_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::SOURCE_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::FILTER_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::SINK_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::UTILITY_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::RECORD_COLOUR));
+    c.add (getLookAndFeel().findColour (ProcessorColour::IDs::AUDIO_COLOUR));
+    return c;
 }
 
-void ProcessorList::setColours(Array<Colour> c)
+void ProcessorList::setColours (Array<Colour> c)
 {
-	for (int i = 0; i < c.size(); i++)
-	{
-		switch (i)
-		{
-			case 0:
-				setColour(PROCESSOR_COLOR, c[i]);
-				break;
-			case 1:
-				setColour(SOURCE_COLOR, c[i]);
-				break;
-			case 2:
-				setColour(FILTER_COLOR, c[i]);
-				break;
-			case 3:
-				setColour(SINK_COLOR, c[i]);
-				break;
-			case 4:
-				setColour(UTILITY_COLOR, c[i]);
-				break;
-			case 5: 
-				setColour(RECORD_COLOR, c[i]);
-				break;
-			case 6: 
-				setColour(AUDIO_COLOR, c[i]);
-			default:
-				;// do nothing
-		}
-	}
+    for (int i = 0; i < c.size(); i++)
+    {
+        switch (i)
+        {
+            case 0:
+                getLookAndFeel().setColour (ProcessorColour::IDs::PROCESSOR_COLOUR, c[i]);
+                break;
+            case 1:
+                getLookAndFeel().setColour (ProcessorColour::IDs::SOURCE_COLOUR, c[i]);
+                break;
+            case 2:
+                getLookAndFeel().setColour (ProcessorColour::IDs::FILTER_COLOUR, c[i]);
+                break;
+            case 3:
+                getLookAndFeel().setColour (ProcessorColour::IDs::SINK_COLOUR, c[i]);
+                break;
+            case 4:
+                getLookAndFeel().setColour (ProcessorColour::IDs::UTILITY_COLOUR, c[i]);
+                break;
+            case 5:
+                getLookAndFeel().setColour (ProcessorColour::IDs::RECORD_COLOUR, c[i]);
+                break;
+            case 6:
+                getLookAndFeel().setColour (ProcessorColour::IDs::AUDIO_COLOUR, c[i]);
+            default:; // do nothing
+        }
+    }
 }
 
 void ProcessorList::fillItemList()
 {
-	int num;
-	baseItem->getSubItem(0)->clearSubItems(); //Sources
-	baseItem->getSubItem(1)->clearSubItems(); //Filters
-	baseItem->getSubItem(2)->clearSubItems(); //sinks
-	baseItem->getSubItem(3)->clearSubItems(); //Utilities
-	baseItem->getSubItem(4)->clearSubItems(); //Record
-	//baseItem->getSubItem(5)->clearSubItems(); //Audio
+    LOGD ("ProcessorList::fillItemList()");
 
-	for (int pClass = 0; pClass < 3; pClass++)
-	{
-		num = ProcessorManager::getNumProcessors((ProcessorClasses)pClass);
-		for (int i = 0; i < num; i++)
-		{
-			String name;
-			int type = -1;
-			ProcessorManager::getProcessorNameAndType((ProcessorClasses)pClass, i, name, type);
-			if (type > -1 && type < 4)
-			{
-				if (name == "Record Node")
-				{
-					baseItem->getSubItem(4)->addSubItem(new ProcessorListItem(name, i, pClass));
-				}
-				else
-				{
-					baseItem->getSubItem(type)->addSubItem(new ProcessorListItem(name, i, pClass));
-				}
+    baseItem->getSubItem (0)->clearSubItems(); //Sources
+    baseItem->getSubItem (1)->clearSubItems(); //Filters
+    baseItem->getSubItem (2)->clearSubItems(); //Sinks
+    baseItem->getSubItem (3)->clearSubItems(); //Utilities
+    baseItem->getSubItem (4)->clearSubItems(); //Record
 
-			}
-		}
-	}
+    for (auto pluginType : ProcessorManager::getAvailablePluginTypes())
+    {
+        for (int i = 0; i < ProcessorManager::getNumProcessorsForPluginType (pluginType); i++)
+        {
+            Plugin::Description description = ProcessorManager::getPluginDescription (pluginType, i);
 
+            LOGD ("Processor List - creating item for ", description.name);
 
-	for (int n = 0; n < baseItem->getNumSubItems(); n++)
-	{
-		const String category = baseItem->getSubItem(n)->getName();
-		baseItem->getSubItem(n)->setParentName(category);
-		for (int m = 0; m < baseItem->getSubItem(n)->getNumSubItems(); m++)
-		{
-			baseItem->getSubItem(n)->getSubItem(m)->setParentName(category);// = category;
-		}
-	}
+            ProcessorListItem* item = new ProcessorListItem (description.name,
+                                                             i,
+                                                             description.type,
+                                                             description.processorType);
 
+            if (description.processorType == Plugin::Processor::SOURCE)
+
+                baseItem->getSubItem (0)->addSubItem (item);
+
+            else if (description.processorType == Plugin::Processor::FILTER)
+
+                baseItem->getSubItem (1)->addSubItem (item);
+
+            else if (description.processorType == Plugin::Processor::SINK)
+
+                baseItem->getSubItem (2)->addSubItem (item);
+
+            else if (description.processorType == Plugin::Processor::UTILITY
+                     || description.processorType == Plugin::Processor::MERGER
+                     || description.processorType == Plugin::Processor::SPLITTER
+                     || description.processorType == Plugin::Processor::AUDIO_MONITOR)
+
+                baseItem->getSubItem (3)->addSubItem (item);
+
+            else if (description.processorType == Plugin::Processor::RECORD_NODE)
+
+                baseItem->getSubItem (4)->addSubItem (item);
+        }
+    }
+
+    for (int n = 0; n < baseItem->getNumSubItems(); n++)
+    {
+        const String category = baseItem->getSubItem (n)->getName();
+
+        baseItem->getSubItem (n)->setParentName (category);
+
+        for (int m = 0; m < baseItem->getSubItem (n)->getNumSubItems(); m++)
+        {
+            baseItem->getSubItem (n)->getSubItem (m)->setParentName (category);
+        }
+    }
+}
+
+Array<String> ProcessorList::getItemList()
+{
+    Array<String> listOfProcessors;
+
+    for (int i = 0; i < 5; i++)
+    {
+        int numSubItems = baseItem->getSubItem (i)->getNumSubItems();
+
+        ProcessorListItem* subItem = baseItem->getSubItem (i);
+
+        for (int j = 0; j < numSubItems; j++)
+        {
+            listOfProcessors.addIfNotAlreadyThere (subItem->getSubItem (j)->getName());
+        }
+    }
+
+    return listOfProcessors;
+}
+
+Plugin::Description ProcessorList::getItemDescriptionfromList (const String& name)
+{
+    Plugin::Description description;
+
+    for (int i = 0; i < 5; i++)
+    {
+        int numSubItems = baseItem->getSubItem (i)->getNumSubItems();
+
+        ProcessorListItem* subItem = baseItem->getSubItem (i);
+
+        for (int j = 0; j < numSubItems; j++)
+        {
+            if (name.equalsIgnoreCase (subItem->getSubItem (j)->getName()))
+            {
+                description.fromProcessorList = true;
+                description.index = subItem->getSubItem (j)->index;
+                description.name = subItem->getSubItem (j)->getName();
+                description.type = subItem->getSubItem (j)->pluginType;
+                description.processorType = subItem->getSubItem (j)->processorType;
+
+                break;
+            }
+        }
+    }
+
+    return description;
 }
 
 // ===================================================================
 
-	ProcessorListItem::ProcessorListItem(const String& name_, int pid, int ptype)
-		: processorId(pid), processorType(ptype), selected(false), open(true), name(name_)
+ProcessorListItem::ProcessorListItem (const String& name_,
+                                      int index_,
+                                      Plugin::Type pluginType_,
+                                      Plugin::Processor::Type processorType_) : index (index_),
+                                                                                pluginType (pluginType_),
+                                                                                processorType (processorType_),
+                                                                                selected (false),
+                                                                                open (true),
+                                                                                name (name_)
 {
 }
 
-ProcessorListItem::~ProcessorListItem()
-{ }
-
 bool ProcessorListItem::hasSubItems()
 {
-	if (subItems.size() > 0)
-	{
-		return true;
-	}
-	else
-	{
-		return false;
-	}
+    if (subItems.size() > 0)
+    {
+        return true;
+    }
+    else
+    {
+        return false;
+    }
 }
 
 int ProcessorListItem::getNumSubItems()
 {
-	return subItems.size();
+    return subItems.size();
 }
 
-ProcessorListItem* ProcessorListItem::getSubItem(int index)
+ProcessorListItem* ProcessorListItem::getSubItem (int index)
 {
-	return subItems[index];
+    return subItems[index];
 }
 
 void ProcessorListItem::clearSubItems()
 {
-	subItems.clear();
+    subItems.clear();
 }
 
-void ProcessorListItem::addSubItem(ProcessorListItem* newItem)
+void ProcessorListItem::addSubItem (ProcessorListItem* newItem)
 {
-	subItems.add(newItem);
+    subItems.add (newItem);
 }
 
-void ProcessorListItem::removeSubItem(int index)
+void ProcessorListItem::removeSubItem (int index)
 {
-	subItems.remove(index);
+    subItems.remove (index);
 }
 
 bool ProcessorListItem::isOpen()
 {
-	return open;
+    return open;
 }
 
-void ProcessorListItem::setOpen(bool t)
+void ProcessorListItem::setOpen (bool t)
 {
-	open = t;
+    open = t;
 }
 
 const String& ProcessorListItem::getName()
 {
-	return name;
+    return name;
 }
-
 
 const String& ProcessorListItem::getParentName()
 {
-	return parentName;
+    return parentName;
 }
 
-void ProcessorListItem::setParentName(const String& name)
+void ProcessorListItem::setParentName (const String& name)
 {
-	parentName = name;
+    parentName = name;
 
-	if (parentName.equalsIgnoreCase("Processors"))
-	{
-		colorId = PROCESSOR_COLOR;
-	}
-	else if (parentName.equalsIgnoreCase("Filters"))
-	{
-		colorId = FILTER_COLOR;
-	}
-	else if (parentName.equalsIgnoreCase("Sinks"))
-	{
-		colorId = SINK_COLOR;
-	}
-	else if (parentName.equalsIgnoreCase("Sources"))
-	{
-		colorId = SOURCE_COLOR;
-	}
-	else if (parentName.equalsIgnoreCase("Recording"))
-	{
-		colorId = RECORD_COLOR;
-	}
-	else if (parentName.equalsIgnoreCase("Audio"))
-	{
-		colorId = AUDIO_COLOR;
-	}
-	else
-	{
-		colorId = UTILITY_COLOR;
-	}
+    if (parentName.equalsIgnoreCase ("Processors"))
+    {
+        colourId = ProcessorColour::IDs::PROCESSOR_COLOUR;
+    }
+    else if (parentName.equalsIgnoreCase ("Filters"))
+    {
+        colourId = ProcessorColour::IDs::FILTER_COLOUR;
+    }
+    else if (parentName.equalsIgnoreCase ("Sinks"))
+    {
+        colourId = ProcessorColour::IDs::SINK_COLOUR;
+    }
+    else if (parentName.equalsIgnoreCase ("Sources"))
+    {
+        colourId = ProcessorColour::IDs::SOURCE_COLOUR;
+    }
+    else if (parentName.equalsIgnoreCase ("Recording"))
+    {
+        colourId = ProcessorColour::IDs::RECORD_COLOUR;
+    }
+    else if (parentName.equalsIgnoreCase ("Audio"))
+    {
+        colourId = ProcessorColour::IDs::AUDIO_COLOUR;
+    }
+    else
+    {
+        colourId = ProcessorColour::IDs::UTILITY_COLOUR;
+    }
 }

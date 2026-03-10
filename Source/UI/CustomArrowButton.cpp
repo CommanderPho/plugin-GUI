@@ -2,7 +2,7 @@
  ------------------------------------------------------------------
 
  This file is part of the Open Ephys GUI
- Copyright (C) 2014 Florian Franzen
+ Copyright (C) 2024 Florian Franzen
 
  ------------------------------------------------------------------
 
@@ -22,35 +22,70 @@
  */
 
 #include "CustomArrowButton.h"
+#include "LookAndFeel/CustomLookAndFeel.h"
 
-
-CustomArrowButton::CustomArrowButton(const String& name, float direction)
-    : Button(name)
+CustomArrowButton::CustomArrowButton (float rotation, float width_) : ToggleButton(),
+                                                                      width (width_)
 {
-    path.addTriangle(0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.5f);
-    path.applyTransform(AffineTransform::rotation(float_Pi * 2.0f * direction, 0.5f, 0.5f));
+
+    juce::Path trianglePath;
+
+    // Define vertices of the triangle centered around zero
+    juce::Point<float> vertices[3];
+    vertices[0] = juce::Point<float> (0, 0.6);
+    vertices[1] = juce::Point<float> (0.5, -0.36);
+    vertices[2] = juce::Point<float> (-0.5, -0.36);
+
+    trianglePath.startNewSubPath (vertices[0]);
+    trianglePath.lineTo (vertices[1]);
+    trianglePath.lineTo (vertices[2]);
+    trianglePath.closeSubPath();
+
+    openPath = trianglePath.createPathWithRoundedCorners (0.2f);
+    openPath.applyTransform (AffineTransform::rotation (rotation));
+
+    closedPath = Path (openPath);
+    closedPath.applyTransform (AffineTransform::rotation (MathConstants<float>::pi / 2));
+
+    openPath.applyTransform (AffineTransform::scale (width * 0.58f));
+    openPath.applyTransform (AffineTransform::translation (width / 2, width / 2));
+
+    closedPath.applyTransform (AffineTransform::scale (width * 0.58f));
+    closedPath.applyTransform (AffineTransform::translation (width / 2, width / 2));
+
+    backgroundColour = findColour (ThemeColours::componentBackground);
 }
 
-CustomArrowButton::~CustomArrowButton() {}
-
-void CustomArrowButton::paintButton(Graphics& g, bool /*isMouseOverButton*/, bool isButtonDown)
+void CustomArrowButton::setCustomBackground (bool useCustom, Colour colour)
 {
+    customBackground = useCustom;
+    backgroundColour = colour;
+    repaint();
+}
 
-    const float borderWidth = isEnabled() ? (isButtonDown ? 1.2f : 0.5f) : 0.3f;
+void CustomArrowButton::paint (Graphics& g)
+{
+    Colour foregroundColour;
 
-    juce::LookAndFeel_V1::drawGlassLozenge(g,
-                                           borderWidth, borderWidth,
-                                           getWidth() - borderWidth * 2.0f, getHeight() - borderWidth * 2.0f,
-                                           Colours::orange, borderWidth, -1.0f,
-                                           true, true, true, true);
+    if (customBackground)
+        foregroundColour = backgroundColour.darker (0.9f).withAlpha (0.5f);
+    else
+        foregroundColour = findColour (ThemeColours::controlPanelText).withAlpha (0.3f);
 
-    if (isEnabled())
-    {
-        Path p(path);
-        p.scaleToFit(getWidth() * 0.25f, getHeight() * 0.25f,
-                     getWidth() * 0.5f, getHeight() * 0.5f, false);
+    if (isOver())
+        g.setColour (foregroundColour.brighter (0.4f));
+    else
+        g.setColour (foregroundColour);
 
-        g.setColour(Colours::darkgrey);
-        g.fillPath(p);
-    }
+    g.fillEllipse (0, 0, width, width);
+
+    if (customBackground)
+        g.setColour (backgroundColour);
+    else
+        g.setColour (findColour (ThemeColours::controlPanelBackground));
+
+    if (getToggleState())
+        g.fillPath (openPath);
+    else
+        g.fillPath (closedPath);
 }

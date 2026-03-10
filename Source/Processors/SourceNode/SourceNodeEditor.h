@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -26,35 +26,29 @@
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
 #include "../Editors/GenericEditor.h"
-#include "../Editors/ImageIcon.h"
-
-class ImageIcon;
 
 /**
 
-  User interface for the SourceNode.
+  Default interface for the SourceNode.
+
+  Ideally, DataThreads should create custom
+  editors to use instead.
 
   @see SourceNode
 
 */
-
-
 class SourceNodeEditor : public GenericEditor
 
 {
 public:
-    SourceNodeEditor(GenericProcessor* parentNode, bool useDefaultParameterEditors);
-    virtual ~SourceNodeEditor();
+    /** Constructor */
+    SourceNodeEditor (GenericProcessor* parentNode);
+
+    /** Destructor */
+    virtual ~SourceNodeEditor() {}
 
 private:
-
-    ImageIcon* icon;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SourceNodeEditor);
-    
-
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SourceNodeEditor);
 };
 
-
-
-#endif  // __SOURCENODEEDITOR_H_A1B19E1E__
+#endif // __SOURCENODEEDITOR_H_A1B19E1E__

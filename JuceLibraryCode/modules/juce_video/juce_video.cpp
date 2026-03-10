@@ -1,23 +1,33 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
@@ -32,106 +42,41 @@
 #endif
 
 #define JUCE_CORE_INCLUDE_OBJC_HELPERS 1
+#define JUCE_CORE_INCLUDE_JNI_HELPERS 1
 #define JUCE_CORE_INCLUDE_COM_SMART_PTR 1
 #define JUCE_CORE_INCLUDE_NATIVE_HEADERS 1
 
 #include "juce_video.h"
 
-#if JUCE_MAC
- #if JUCE_QUICKTIME
-  #import <QTKit/QTKit.h>
- #endif
+#if JUCE_MAC || JUCE_IOS
+ #import <AVFoundation/AVFoundation.h>
+ #import <AVKit/AVKit.h>
 
 //==============================================================================
 #elif JUCE_WINDOWS
- #if JUCE_QUICKTIME
-  /* If you've got an include error here, you probably need to install the QuickTime SDK and
-     add its header directory to your include path.
+ #include "dshow.h"
+ #include "dshowasf.h"
+ #include "evr.h"
+ #include "strmif.h"
+ #include "wmsdk.h"
 
-     Alternatively, if you don't need any QuickTime services, just set the JUCE_QUICKTIME flag to 0.
-  */
-  #include <Movies.h>
-  #include <QTML.h>
-  #include <QuickTimeComponents.h>
-  #include <MediaHandlers.h>
-  #include <ImageCodec.h>
+ #if ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
+  #pragma comment (lib, "strmiids.lib")
 
-  /* If you've got QuickTime 7 installed, then these COM objects should be found in
-     the "\Program Files\Quicktime" directory. You'll need to add this directory to
-     your include search path to make these import statements work.
-  */
-  #import <QTOLibrary.dll>
-  #import <QTOControl.dll>
+  #if JUCE_USE_CAMERA
+   #pragma comment (lib, "Strmiids.lib")
+   #pragma comment (lib, "wmvcore.lib")
+  #endif
 
-  #if JUCE_MSVC && ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
-   #pragma comment (lib, "QTMLClient.lib")
+  #if JUCE_MEDIAFOUNDATION
+   #pragma comment (lib, "mfuuid.lib")
   #endif
  #endif
-
- #if JUCE_USE_CAMERA || JUCE_DIRECTSHOW
-  /* If you're using the camera classes, you'll need access to a few DirectShow headers.
-     These files are provided in the normal Windows SDK. */
-  #include <dshow.h>
-  #include <dshowasf.h>
- #endif
-
- #if JUCE_DIRECTSHOW && JUCE_MEDIAFOUNDATION
-  #include <evr.h>
- #endif
-
- #if JUCE_USE_CAMERA && JUCE_MSVC && ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
-  #pragma comment (lib, "Strmiids.lib")
-  #pragma comment (lib, "wmvcore.lib")
- #endif
-
- #if JUCE_MEDIAFOUNDATION && JUCE_MSVC && ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
-  #pragma comment (lib, "mfuuid.lib")
- #endif
-
- #if JUCE_DIRECTSHOW && JUCE_MSVC && ! JUCE_DONT_AUTOLINK_TO_WIN32_LIBRARIES
-  #pragma comment (lib, "strmiids.lib")
- #endif
 #endif
 
 //==============================================================================
-using namespace juce;
-
-namespace juce
-{
-
-#if JUCE_MAC || JUCE_IOS
- #if JUCE_USE_CAMERA
-  #include "native/juce_mac_CameraDevice.mm"
- #endif
-
- #if JUCE_QUICKTIME
-  #include "native/juce_mac_QuickTimeMovieComponent.mm"
- #endif
-
-#elif JUCE_WINDOWS
-
- #if JUCE_USE_CAMERA
-  #include "native/juce_win32_CameraDevice.cpp"
- #endif
-
- #if JUCE_DIRECTSHOW
-  #include "native/juce_win32_DirectShowComponent.cpp"
- #endif
-
- #if JUCE_QUICKTIME
-  #include "native/juce_win32_QuickTimeMovieComponent.cpp"
- #endif
-
-#elif JUCE_LINUX
-
-#elif JUCE_ANDROID
- #if JUCE_USE_CAMERA
-  #include "native/juce_android_CameraDevice.cpp"
- #endif
-#endif
+#include "playback/juce_VideoComponent.cpp"
 
 #if JUCE_USE_CAMERA
  #include "capture/juce_CameraDevice.cpp"
 #endif
-
-}

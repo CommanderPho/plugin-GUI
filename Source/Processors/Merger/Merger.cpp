@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -24,102 +24,92 @@
 #include "Merger.h"
 #include "MergerEditor.h"
 
-#include "../../UI/EditorViewport.h"
 #include "../../AccessClass.h"
+#include "../../UI/EditorViewport.h"
 #include "../../Utils/Utils.h"
 
+#include "../Settings/ConfigurationObject.h"
+
+#include "../MessageCenter/MessageCenter.h"
 
 Merger::Merger()
-    : GenericProcessor("Merger"),
-      mergeEventsA(true), mergeContinuousA(true),
-      mergeEventsB(true), mergeContinuousB(true),
-      sourceNodeA(nullptr), sourceNodeB(nullptr), activePath(0)
+    : GenericProcessor ("Merger"),
+      mergeEventsA (true),
+      mergeContinuousA (true),
+      mergeEventsB (true),
+      mergeContinuousB (true),
+      sourceNodeA (nullptr),
+      sourceNodeB (nullptr),
+      activePath (0)
 {
-    setProcessorType(PROCESSOR_TYPE_MERGER);
     sendSampleCount = false;
-}
-
-Merger::~Merger()
-{
-
 }
 
 AudioProcessorEditor* Merger::createEditor()
 {
-    editor = new MergerEditor(this, true);
-    //tEditor(editor);
-
-    LOGDD("Creating editor.");
-    return editor;
+    editor = std::make_unique<MergerEditor> (this);
+    return editor.get();
 }
 
-void Merger::setMergerSourceNode(GenericProcessor* sn)
+void Merger::setMergerSourceNode (GenericProcessor* sn)
 {
-
     sourceNode = sn;
 
     if (activePath == 0)
     {
-    LOGD("Setting source node A.");
+        LOGD ("Setting source node A.");
         sourceNodeA = sn;
     }
     else
     {
-    LOGD("Setting source node B.");
+        LOGD ("Setting source node B.");
         sourceNodeB = sn;
     }
-
-    //if (sn != nullptr)
-    //{
-    //    sn->setDestNode(this);
-    //}
 }
 
-void Merger::switchIO(int sourceNum)
+void Merger::switchIO (int sourceNum)
 {
+    LOGDD ("Merger switching source path to ", sourceNum);
 
-//LOGDD("Switching to source number ", sourceNum);
+    if (! headlessMode)
+        static_cast<MergerEditor*> (getEditor())->switchSource (sourceNum, false);
 
     activePath = sourceNum;
 
     if (sourceNum == 0)
     {
         sourceNode = sourceNodeA;
-//LOGDD("Source node: ", getSourceNode());
     }
     else
     {
         sourceNode = sourceNodeB;
-//LOGDD("Source node: ", getSourceNode());
     }
-
-    // getEditorViewport()->makeEditorVisible((GenericEditor*) getEditor(), false);
-
 }
 
-int Merger::switchToSourceNode(GenericProcessor* sn)
+int Merger::switchToSourceNode (GenericProcessor* sn)
 {
     if (sn == sourceNodeA)
     {
-        switchIO(0);
+        switchIO (0);
         return 0;
     }
 
     if (sn == sourceNodeB)
     {
-        switchIO(1);
+        switchIO (1);
         return 1;
     }
 
     return -1;
 }
 
-bool Merger::sendContinuousForSource(GenericProcessor* sourceNode)
+bool Merger::sendContinuousForSource (GenericProcessor* sourceNode)
 {
     if (sourceNode == sourceNodeA)
     {
         return mergeContinuousA;
-    } else if (sourceNode == sourceNodeB)
+    }
+    else if (sourceNode == sourceNodeB)
     {
         return mergeContinuousB;
     }
@@ -127,12 +117,13 @@ bool Merger::sendContinuousForSource(GenericProcessor* sourceNode)
     return false;
 }
 
-bool Merger::sendEventsForSource(GenericProcessor* sourceNode)
+bool Merger::sendEventsForSource (GenericProcessor* sourceNode)
 {
     if (sourceNode == sourceNodeA)
     {
         return mergeEventsA;
-    } else if (sourceNode == sourceNodeB)
+    }
+    else if (sourceNode == sourceNodeB)
     {
         return mergeEventsB;
     }
@@ -150,13 +141,11 @@ bool Merger::stillHasSource() const
     {
         return true;
     }
-
 }
 
 void Merger::switchIO()
 {
-
-    LOGDD("Merger switching source.");
+    LOGDD ("Merger switching source. New path: ", 1 - activePath);
 
     if (activePath == 0)
     {
@@ -168,165 +157,193 @@ void Merger::switchIO()
         activePath = 0;
         sourceNode = sourceNodeA;
     }
-
 }
 
-GenericProcessor* Merger::getSourceNode(int path)
+void Merger::lostInput()
+{
+    // if (sourceNodeA == nullptr && sourceNodeB != nullptr)
+    // {
+    //     // sourceNodeA = sourceNodeB;
+    //     // sourceNodeB = nullptr;
+
+    //     MergerEditor* ed = (MergerEditor*)getEditor();
+    //     ed->switchSource(1);
+    // }
+    // else if (sourceNodeB == nullptr && sourceNodeA != nullptr)
+    // {
+    //     MergerEditor* ed = (MergerEditor*)getEditor();
+    //     ed->switchSource(0);
+    // }
+}
+
+GenericProcessor* Merger::getSourceNode (int path)
 {
     if (path == 0)
     {
         return sourceNodeA;
-    } else {
+    }
+    else
+    {
         return sourceNodeB;
     }
 }
 
-void Merger::addSettingsFromSourceNode(GenericProcessor* sn)
+int Merger::addSettingsFromSourceNode (GenericProcessor* sn, int continuousChannelGlobalIndex)
 {
-
-    if (sendContinuousForSource(sn))
+    for (auto stream : sn->getStreamsForDestNode (this))
     {
-        settings.numInputs += sn->getNumOutputs();
-
-        for (int i = 0; i < sn->getTotalDataChannels(); i++)
-        {
-            const DataChannel* sourceChan = sn->getDataChannel(i);
-            DataChannel* ch = new DataChannel(*sourceChan);
-            dataChannelArray.add(ch);
-        
-        }
+        continuousChannelGlobalIndex = copyDataStreamSettings (stream, continuousChannelGlobalIndex);
     }
 
-    if (sendEventsForSource(sn))
+    for (int i = 0; i < sn->getTotalConfigurationObjects(); i++)
     {
-        for (int i = 0; i < sn->getTotalEventChannels(); i++)
-        {
-            const EventChannel* sourceChan = sn->getEventChannel(i);
-            EventChannel* ch = new EventChannel(*sourceChan);
-            eventChannelArray.add(ch);
-        }
-		for (int i = 0; i < sn->getTotalSpikeChannels(); i++)
-		{
-			const SpikeChannel* sourceChan = sn->getSpikeChannel(i);
-			SpikeChannel* ch = new SpikeChannel(*sourceChan);
-			spikeChannelArray.add(ch);
-		}
+        const ConfigurationObject* sourceChan = sn->getConfigurationObject (i);
+        ConfigurationObject* ch = new ConfigurationObject (*sourceChan);
+        configurationObjects.add (ch);
     }
-	for (int i = 0; i < sn->getTotalConfigurationObjects(); i++)
-	{
-		const ConfigurationObject* sourceChan = sn->getConfigurationObject(i);
-		ConfigurationObject* ch = new ConfigurationObject(*sourceChan);
-		configurationObjectArray.add(ch);
-	}
 
-    settings.originalSource = sn->settings.originalSource;
-
-    settings.numOutputs = settings.numInputs;
-
+    return continuousChannelGlobalIndex;
 }
 
 void Merger::updateSettings()
 {
-
-    // default is to get everything from sourceNodeA,
-    // but this might not be ideal
-    clearSettings();
-    
     isEnabled = true;
+    bool sourceNodeAIsEmpty = false;
+
+    int continuousChannelGlobalIndex = 0;
+
+    messageChannel.reset();
 
     if (sourceNodeA != nullptr)
     {
-        LOGD("   Merger source A found.");
-        addSettingsFromSourceNode(sourceNodeA);
-        isEnabled &= sourceNodeA->isEnabled;
-    } else {
+        LOGD ("   Merger source A found.");
+        continuousChannelGlobalIndex = addSettingsFromSourceNode (sourceNodeA, continuousChannelGlobalIndex);
+
+        if (! sourceNodeA->isEmpty())
+        {
+            isEnabled &= sourceNodeA->isEnabled;
+        }
+        else
+        {
+            sourceNodeAIsEmpty = true;
+        }
+
+        if (sourceNodeA->getMessageChannel() != nullptr)
+        {
+            messageChannel = std::make_unique<EventChannel> (*sourceNodeA->getMessageChannel());
+            messageChannel->addProcessor (this);
+        }
+    }
+    else
+    {
         mergeEventsA = true;
         mergeContinuousA = true;
     }
 
     if (sourceNodeB != nullptr)
     {
-        LOGD("   Merger source B found.");
-        addSettingsFromSourceNode(sourceNodeB);
-        isEnabled &= sourceNodeB->isEnabled;
-    } else {
+        LOGD ("   Merger source B found.");
+        continuousChannelGlobalIndex = addSettingsFromSourceNode (sourceNodeB, continuousChannelGlobalIndex);
+
+        if (!sourceNodeB->isEmpty())
+        {
+            isEnabled &= sourceNodeB->isEnabled;
+        }
+        else
+        {
+            if (sourceNodeAIsEmpty)
+            {
+				isEnabled = false;
+			}
+        }
+            
+
+        if (messageChannel == nullptr && sourceNodeB->getMessageChannel() != nullptr)
+        {
+            messageChannel = std::make_unique<EventChannel> (*sourceNodeB->getMessageChannel());
+            messageChannel->addProcessor (this);
+        }
+    }
+    else
+    {
         mergeEventsB = true;
         mergeContinuousB = true;
     }
 
-    if (sourceNodeA == 0 && sourceNodeB == 0)
+    if (sourceNodeA == nullptr && sourceNodeB == nullptr)
+        isEnabled = false;
+
+    if (messageChannel == nullptr)
     {
-		settings.numOutputs = getNumOutputs();
+        messageChannel = std::make_unique<EventChannel> (*AccessClass::getMessageCenter()->getMessageChannel());
+        messageChannel->addProcessor (this);
     }
 
-
-    LOGD("Number of merger outputs: ", getNumInputs());
-
+    LOGD ("Number of merger outputs: ", getNumInputs());
 }
 
-void Merger::saveCustomParametersToXml(XmlElement* parentElement)
+void Merger::saveCustomParametersToXml (XmlElement* parentElement)
 {
-    XmlElement* mainNode = parentElement->createNewChildElement("MERGER");
-    if (sourceNodeA!= nullptr)
-        mainNode->setAttribute("NodeA",	sourceNodeA->getNodeId());
+    XmlElement* mainNode = parentElement->createNewChildElement ("MERGER");
+
+    if (sourceNodeA != nullptr)
+        mainNode->setAttribute ("NodeA", sourceNodeA->getNodeId());
     else
-        mainNode->setAttribute("NodeA",	-1);
+        mainNode->setAttribute ("NodeA", -1);
 
     if (sourceNodeB != nullptr)
-        mainNode->setAttribute("NodeB",	sourceNodeB->getNodeId());
+        mainNode->setAttribute ("NodeB", sourceNodeB->getNodeId());
     else
-        mainNode->setAttribute("NodeB",	-1);
+        mainNode->setAttribute ("NodeB", -1);
 
-    mainNode->setAttribute("MergeEventsA", mergeEventsA);
-    mainNode->setAttribute("MergeContinuousA", mergeContinuousA);
-    mainNode->setAttribute("MergeEventsB", mergeEventsB);
-    mainNode->setAttribute("MergeContinuousB", mergeContinuousB);
+    mainNode->setAttribute ("activePath", activePath);
 }
 
-void Merger::loadCustomParametersFromXml()
+void Merger::loadCustomParametersFromXml (XmlElement* xml)
 {
-    
+    if (! headlessMode)
+    {
+        MergerEditor* me = (MergerEditor*) getEditor();
+
+        me->switchSource (xml->getIntAttribute ("activePath", 0));
+    }
 }
 
 void Merger::restoreConnections()
 {
-    
+    LOGDD ("Restoring Merger (", getNodeId(), ") connections.");
+
     if (parametersAsXml != nullptr)
     {
-        forEachXmlChildElement(*parametersAsXml, mainNode)
+        for (auto* mainNode : parametersAsXml->getChildIterator())
         {
-            if (mainNode->hasTagName("MERGER"))
+            if (mainNode->hasTagName ("CUSTOM_PARAMETERS"))
             {
-               int nodeIdA = mainNode->getIntAttribute("NodeA");
-               int nodeIdB = mainNode->getIntAttribute("NodeB");
+                for (auto* mergerSettings : mainNode->getChildIterator())
+                {
+                    int nodeIdA = mergerSettings->getIntAttribute ("NodeA");
+                    int nodeIdB = mergerSettings->getIntAttribute ("NodeB");
 
-               ProcessorGraph* gr = AccessClass::getProcessorGraph();
-               Array<GenericProcessor*> p = gr->getListOfProcessors();
+                    ProcessorGraph* graph = AccessClass::getProcessorGraph();
+                    Array<GenericProcessor*> p = graph->getListOfProcessors();
 
-               for (int k = 0; k < p.size(); k++)
-               {
-                   if (p[k]->getNodeId() == nodeIdA)
-                   {
-                      LOGD("Setting Merger source A to ", nodeIdA);
-                      switchIO(0);
-                      setMergerSourceNode(p[k]);
-                      p[k]->setDestNode(this);
-                      editor->switchSource(0);
-                   }
-                   else if (p[k]->getNodeId() == nodeIdB)
+                    for (int k = 0; k < p.size(); k++)
                     {
-                        LOGD("Setting Merger source B to ", nodeIdB);
-                        switchIO(1);
-                        setMergerSourceNode(p[k]);
-                        p[k]->setDestNode(this);
-                        editor->switchSource(1);
+                        if (p[k]->getNodeId() == nodeIdA)
+                        {
+                            LOGDD ("Setting Merger source A to ", nodeIdA);
+                            graph->connectMergerSource (this, p[k], 0);
+                        }
+                        else if (p[k]->getNodeId() == nodeIdB)
+                        {
+                            LOGDD ("Setting Merger source B to ", nodeIdB);
+                            graph->connectMergerSource (this, p[k], 1);
+                        }
                     }
-                }
 
-                mergeEventsA = mainNode->getBoolAttribute("MergeEventsA");
-                mergeEventsB = mainNode->getBoolAttribute("MergeEventsB");
-                mergeContinuousA = mainNode->getBoolAttribute("MergeContinuousA");
-                mergeContinuousB = mainNode->getBoolAttribute("MergeContinuousB");
+                    if (editor != nullptr)
+                        editor->switchSource (mergerSettings->getIntAttribute ("activePath", 0));
+                }
             }
         }
     }

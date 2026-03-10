@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -20,18 +20,40 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
-#ifdef WIN32
+
+#ifdef _WIN32
+#include <winsock2.h>
 #include <Windows.h>
+
 #define _MAIN
 #endif
 #include "../JuceLibraryCode/JuceHeader.h"
 #include "MainWindow.h"
-#include "UI/LookAndFeel/CustomLookAndFeel.h"
 
-#include <stdio.h>
 #include <fstream>
+#include <stdio.h>
 
-//------------------------------------------------------------------
+/**
+ * This function is called when the console window is closed.
+ * Handles the CTRL+C, CTRL+BREAK, and console close button  events.
+*/
+#ifdef _WIN32
+BOOL WINAPI ConsoleHandler (DWORD CEvent)
+{
+    switch (CEvent)
+    {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+            JUCEApplication::getInstance()->systemRequestedQuit();
+            return TRUE;
+        case CTRL_CLOSE_EVENT:
+            JUCEApplication::getInstance()->quit();
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+#endif
 
 /**
 
@@ -44,93 +66,141 @@
 
 */
 
-
 class OpenEphysApplication : public JUCEApplication
 {
 public:
-    //==============================================================================
     OpenEphysApplication() {}
 
     ~OpenEphysApplication() {}
 
-    //==============================================================================
-    void initialise(const String& commandLine)
+    void initialise (const String& commandLine)
     {
-
         std::cout << commandLine << std::endl;
 
         StringArray parameters;
-        parameters.addTokens(commandLine, " ", "\"");
+        parameters.addTokens (commandLine, " ", "\"");
         parameters.removeEmptyStrings();
 
-#ifdef WIN32
-        //glWinInit();
-        if (AllocConsole())
+#ifdef _WIN32
+
+        SetConsoleTitleA ("Open Ephys GUI Launcher");
+
+        std::cout << "Initializing Open Ephys GUI... DO NOT CLOSE THIS WINDOW" << std::endl;
+
+        SetConsoleCtrlHandler (ConsoleHandler, TRUE);
+
+        if (HWND hwnd = GetConsoleWindow())
         {
-            freopen("CONOUT$", "w", stdout);
-            freopen("CONOUT$", "w", stderr);
-            console_out = std::ofstream("CONOUT$");
-            std::cout.rdbuf(console_out.rdbuf());
-            std::cerr.rdbuf(console_out.rdbuf());
-            SMALL_RECT windowSize = { 0, 0, 85 - 1, 35 - 1 };
-            COORD bufferSize = { 85 , 9999 };
-            HANDLE wHnd = GetStdHandle(STD_OUTPUT_HANDLE);
-            SetConsoleTitle("[Open Ephys] Debug Console");
-            SetConsoleWindowInfo(wHnd, true, &windowSize);
-            SetConsoleScreenBufferSize(wHnd, bufferSize);
-            std::cout << "Debug console..." << std::endl;
+            if (HMENU hMenu = GetSystemMenu (hwnd, FALSE))
+            {
+                EnableMenuItem (hMenu, SC_CLOSE, MF_BYCOMMAND | MF_DISABLED | MF_GRAYED);
+            }
         }
 
 #endif
 
-        customLookAndFeel = new CustomLookAndFeel();
-        LookAndFeel::setDefaultLookAndFeel(customLookAndFeel);
+        SystemStats::setApplicationCrashHandler (handleCrash);
 
-
-        // signal chain to load
-        if (!parameters.isEmpty())
+        // Parse parameters
+        if (! parameters.isEmpty())
         {
-            File fileToLoad(File::getCurrentWorkingDirectory().getChildFile(parameters[0]));
-            mainWindow = new MainWindow(fileToLoad);
+            bool isConsoleApp = false;
+            File fileToLoad;
+
+            for (auto param : parameters)
+            {
+                if (param.equalsIgnoreCase ("--headless"))
+                {
+                    isConsoleApp = true;
+                }
+                else if (fileToLoad.getFullPathName().isEmpty())
+                {
+                    File localPath (File::getCurrentWorkingDirectory().getChildFile (param));
+
+                    if (localPath.existsAsFile())
+                    {
+                        fileToLoad = localPath;
+                        continue;
+                    }
+
+                    File globalPath (param);
+
+                    if (globalPath.existsAsFile())
+                        fileToLoad = globalPath;
+                }
+            }
+
+            mainWindow = std::make_unique<MainWindow> (fileToLoad, isConsoleApp);
         }
         else
         {
-            mainWindow = new MainWindow();
+            mainWindow = std::make_unique<MainWindow>();
         }
     }
 
-    void shutdown() { }
+    void shutdown() {}
 
-    //==============================================================================
-    void systemRequestedQuit()
+    static void handleCrash (void* input)
     {
-        mainWindow->shutDownGUI();
-        //std::cout << "Quit requested" << std::endl;
-        quit();
+        MainWindow::handleCrash (input);
     }
 
-    //==============================================================================
+    void systemRequestedQuit()
+    {
+        bool shouldQuit = true;
+
+        if (CoreServices::getAcquisitionStatus())
+        {
+            String message;
+
+            if (CoreServices::getRecordingStatus())
+            {
+                AlertWindow::showMessageBox (AlertWindow::WarningIcon,
+                                             "Cannot quit while recording is active.",
+                                             "Please stop recording before closing the GUI.",
+                                             "OK");
+                shouldQuit = false;
+            }
+            else
+            {
+                shouldQuit = AlertWindow::showOkCancelBox (AlertWindow::WarningIcon,
+                                                           "Are you sure you want to quit?",
+                                                           "The GUI is still acquiring data.",
+                                                           "Yes",
+                                                           "No");
+            }
+        }
+
+        if (shouldQuit)
+        {
+            mainWindow->shutDownGUI();
+            quit();
+        }
+    }
+
     const String getApplicationName()
     {
         return "Open Ephys GUI";
     }
+
     const String getApplicationVersion()
     {
         return ProjectInfo::versionString;
     }
+
     bool moreThanOneInstanceAllowed()
     {
         return true;
     }
-    void anotherInstanceStarted(const String& commandLine)
-    {}
+
+    void anotherInstanceStarted (const String& commandLine)
+    {
+    }
 
 private:
-    ScopedPointer <MainWindow> mainWindow;
-    ScopedPointer <CustomLookAndFeel> customLookAndFeel;
-    std::ofstream console_out;
+    std::unique_ptr<MainWindow> mainWindow;
 };
 
 //==============================================================================
 // This macro generates the main() routine that starts the app.
-START_JUCE_APPLICATION(OpenEphysApplication)
+START_JUCE_APPLICATION (OpenEphysApplication)

@@ -1,4 +1,4 @@
-#Open Ephys GUI direcroty-specific file
+#Open Ephys GUI directory-specific file
 
 #add files in this folder
 add_sources(open-ephys 
@@ -9,6 +9,8 @@ add_sources(open-ephys
 	NpyFile.h
 	SequentialBlockFile.cpp
 	SequentialBlockFile.h
+	SIMDConverter.cpp
+	SIMDConverter.h
 	)
 
 #add nested directories

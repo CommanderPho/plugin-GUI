@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2013 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -21,14 +21,17 @@
 
 */
 
-
 #ifndef __FILEREADEREDITOR_H_D6EC8B48__
 #define __FILEREADEREDITOR_H_D6EC8B48__
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
+#include "../../Utils/Utils.h"
 #include "../Editors/GenericEditor.h"
 
+#include "ScrubberInterface.h"
+
 class FileReader;
+class FileReaderEditor;
 class DualTimeComponent;
 class FileSource;
 
@@ -40,92 +43,58 @@ class FileSource;
 
 */
 
-class FileReaderEditor  : public GenericEditor
-                        , public FileDragAndDropTarget
-                        , public ComboBox::Listener
+class FileReaderEditor : public GenericEditor, public FileDragAndDropTarget, public Button::Listener
 {
 public:
-    FileReaderEditor (GenericProcessor* parentNode, bool useDefaultParameterEditors);
+    /** Constructor */
+    FileReaderEditor (GenericProcessor* parentNode);
+
+    /** Destructor */
     virtual ~FileReaderEditor();
 
+    /** Respond to button clicks */
+    void buttonClicked (Button* button) override;
+
+    /** Hides the file scrubbing interface when the editor is collapsed */
+    void collapsedStateChanged();
+
+    /* Methods to handle file drag and drop onto editor */
+    bool isInterestedInFileDrag (const StringArray& files) override;
+    void fileDragExit (const StringArray& files) override;
+    void filesDropped (const StringArray& files, int x, int y) override;
+    void fileDragEnter (const StringArray& files, int x, int y) override;
+
+    /** Draws a border indicating a file is being dragged above the editor */
     void paintOverChildren (Graphics& g) override;
 
-    void buttonEvent (Button* button) override;
+    /** Returns a pointer to the ScrubberInterface */
+    ScrubberInterface* getScrubberInterface();
 
-    void saveCustomParameters (XmlElement*) override;
-    void loadCustomParameters (XmlElement*) override;
+    /** Enables/disables the ScrubDrawerButton */
+    void enableScrubDrawer (bool enabled);
 
-    // FileDragAndDropTarget methods
-    // ============================================
-    bool isInterestedInFileDrag (const StringArray& files)  override;
-    void fileDragExit           (const StringArray& files)  override;
-    void filesDropped           (const StringArray& files, int x, int y)  override;
-    void fileDragEnter          (const StringArray& files, int x, int y)  override;
+    /** Controls whether or not to show the file scrubbing interface */
+    void showScrubInterface (bool show);
 
-    bool setPlaybackStartTime (unsigned int ms);
-    bool setPlaybackStopTime  (unsigned int ms);
-    void setTotalTime   (unsigned int ms);
-    void setCurrentTime (unsigned int ms);
-
-	void startAcquisition() override;
-	void stopAcquisition()  override;
-
-    void setFile (String file);
-
-    void comboBoxChanged (ComboBox* combo);
-    void populateRecordings (FileSource* source);
-
+    /** Called whenever the scrubbing interface sliders are adjusted */
+    void updatePlaybackTimes();
 
 private:
     void clearEditor();
 
-
-    ScopedPointer<UtilityButton>        fileButton;
-    ScopedPointer<Label>                fileNameLabel;
-    ScopedPointer<ComboBox>             recordSelector;
-    ScopedPointer<DualTimeComponent>    currentTime;
-    ScopedPointer<DualTimeComponent>    timeLimits;
+    std::unique_ptr<DrawerButton> scrubDrawerButton;
+    std::unique_ptr<ScrubberInterface> scrubberInterface;
 
     FileReader* fileReader;
     unsigned int recTotalTime;
 
     bool m_isFileDragAndDropActive;
+    bool scrubInterfaceVisible;
+    bool scrubInterfaceAvailable;
 
     File lastFilePath;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FileReaderEditor);
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FileReaderEditor);
 };
 
-
-class DualTimeComponent : public Component
-                        , public Label::Listener
-                        , public AsyncUpdater
-{
-public:
-    DualTimeComponent (FileReaderEditor* e, bool isEditable);
-    ~DualTimeComponent();
-
-    void paint (Graphics& g) override;
-
-    void labelTextChanged (Label* label) override;
-
-    void handleAsyncUpdate() override;
-
-    void setEnable(bool enable);
-
-    void setTimeMilliseconds (unsigned int index, unsigned int time);
-    unsigned int getTimeMilliseconds (unsigned int index) const;
-
-
-private:
-    ScopedPointer<Label> timeLabel[2];
-    String labelText[2];
-    unsigned int msTime[2];
-
-    FileReaderEditor* editor;
-    bool isEditable;
-};
-
-
-
-#endif  // __FILEREADEREDITOR_H_D6EC8B48__
+#endif // __FILEREADEREDITOR_H_D6EC8B48__

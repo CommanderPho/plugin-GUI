@@ -1,23 +1,33 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
@@ -27,82 +37,76 @@
  The block below describes the properties of this module, and is read by
  the Projucer to automatically generate project code that uses it.
  For details about the syntax and how to create or use a module, see the
- JUCE Module Format.txt file.
+ JUCE Module Format.md file.
 
 
  BEGIN_JUCE_MODULE_DECLARATION
 
-  ID:               juce_video
-  vendor:           juce
-  version:          4.2.1
-  name:             JUCE video playback and capture classes
-  description:      Classes for playing video and capturing camera input.
-  website:          http://www.juce.com/juce
-  license:          GPL/Commercial
+  ID:                 juce_video
+  vendor:             juce
+  version:            8.0.7
+  name:               JUCE video playback and capture classes
+  description:        Classes for playing video and capturing camera input.
+  website:            http://www.juce.com/juce
+  license:            AGPLv3/Commercial
+  minimumCppStandard: 17
 
-  dependencies:     juce_data_structures juce_cryptography
-  OSXFrameworks:    QTKit QuickTime
+  dependencies:       juce_gui_extra
+  OSXFrameworks:      AVKit AVFoundation CoreMedia
+  iOSFrameworks:      AVKit AVFoundation CoreMedia
 
  END_JUCE_MODULE_DECLARATION
 
 *******************************************************************************/
 
 
-#ifndef JUCE_VIDEO_H_INCLUDED
+#pragma once
 #define JUCE_VIDEO_H_INCLUDED
 
 //==============================================================================
 #include <juce_gui_extra/juce_gui_extra.h>
 
 //==============================================================================
-/** Config: JUCE_DIRECTSHOW
-    Enables DirectShow media-streaming architecture (MS Windows only).
-*/
-#ifndef JUCE_DIRECTSHOW
- #define JUCE_DIRECTSHOW 0
-#endif
-
-/** Config: JUCE_MEDIAFOUNDATION
-    Enables Media Foundation multimedia platform (Windows Vista and above).
-*/
-#ifndef JUCE_MEDIAFOUNDATION
- #define JUCE_MEDIAFOUNDATION 0
-#endif
-
-#if ! JUCE_WINDOWS
- #undef JUCE_DIRECTSHOW
- #undef JUCE_MEDIAFOUNDATION
-#endif
-
-/** Config: JUCE_QUICKTIME
-    Enables the QuickTimeMovieComponent class (Mac and Windows).
-    If you're building on Windows, you'll need to have the Apple QuickTime SDK
-    installed, and its header files will need to be on your include path.
-*/
-#if ! (defined (JUCE_QUICKTIME) || JUCE_LINUX || JUCE_IOS || JUCE_ANDROID || (JUCE_WINDOWS && ! JUCE_MSVC))
- #define JUCE_QUICKTIME 0
-#endif
-
 /** Config: JUCE_USE_CAMERA
-    Enables web-cam support using the CameraDevice class (Mac and Windows).
+    Enables camera support using the CameraDevice class (Mac, Windows, iOS, Android).
 */
-#if (JUCE_QUICKTIME || JUCE_WINDOWS) && ! defined (JUCE_USE_CAMERA)
+#ifndef JUCE_USE_CAMERA
  #define JUCE_USE_CAMERA 0
 #endif
 
-#if ! (JUCE_MAC || JUCE_WINDOWS)
- #undef JUCE_QUICKTIME
+#ifndef JUCE_CAMERA_LOG_ENABLED
+ #define JUCE_CAMERA_LOG_ENABLED 0
+#endif
+
+#if JUCE_CAMERA_LOG_ENABLED
+ #define JUCE_CAMERA_LOG(x) DBG(x)
+#else
+ #define JUCE_CAMERA_LOG(x) {}
+#endif
+
+#if ! (JUCE_MAC || JUCE_WINDOWS || JUCE_IOS || JUCE_ANDROID)
  #undef JUCE_USE_CAMERA
 #endif
 
 //==============================================================================
-namespace juce
-{
+/** Config: JUCE_SYNC_VIDEO_VOLUME_WITH_OS_MEDIA_VOLUME
+    Enables synchronisation between video playback volume and OS media volume.
+    Currently supported on Android only.
+ */
+#ifndef JUCE_SYNC_VIDEO_VOLUME_WITH_OS_MEDIA_VOLUME
+ #define JUCE_SYNC_VIDEO_VOLUME_WITH_OS_MEDIA_VOLUME 1
+#endif
 
-#include "playback/juce_DirectShowComponent.h"
-#include "playback/juce_QuickTimeMovieComponent.h"
+#ifndef JUCE_VIDEO_LOG_ENABLED
+ #define JUCE_VIDEO_LOG_ENABLED 1
+#endif
+
+#if JUCE_VIDEO_LOG_ENABLED
+ #define JUCE_VIDEO_LOG(x) DBG(x)
+#else
+ #define JUCE_VIDEO_LOG(x) {}
+#endif
+
+//==============================================================================
+#include "playback/juce_VideoComponent.h"
 #include "capture/juce_CameraDevice.h"
-
-}
-
-#endif   // JUCE_VIDEO_H_INCLUDED

@@ -1,16 +1,19 @@
-#plugin build file
-cmake_minimum_required(VERSION 3.5.0)
+# plugin build file
+cmake_minimum_required(VERSION 3.15)
 
-#include common rules
+# include common rules
 include(../PluginRules.cmake)
 
-#add sources, not including OpenEphysLib.cpp
-add_sources(${PLUGIN_NAME}
-	RecordControl.cpp
-	RecordControl.h
-	RecordControlEditor.cpp
-	RecordControlEditor.h
-	)
-	
-#optional: create IDE groups
-#plugin_create_filters()
+# add sources, not including OpenEphysLib.cpp
+add_sources(${PLUGIN_NAME} RecordControl.cpp RecordControl.h
+            RecordControlEditor.cpp RecordControlEditor.h)
+
+if(APPLE)
+  set_target_properties(
+    ${PLUGIN_NAME} PROPERTIES XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER
+                              "org.open-ephys.plugin.RecordControl")
+endif()
+
+if(BUILD_TESTS)
+  add_subdirectory(Tests)
+endif()

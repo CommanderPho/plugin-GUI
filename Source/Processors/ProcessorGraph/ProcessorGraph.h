@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,27 +25,28 @@
 #define __PROCESSORGRAPH_H_124F8B50__
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
-
-#include "../../AccessClass.h"
-
+#include "../../TestableExport.h"
+#include "../PluginManager/OpenEphysPlugin.h"
 class GenericProcessor;
 class GenericEditor;
 class RecordNode;
 class AudioNode;
 class MessageCenter;
 class SignalChainTabButton;
-class TimestampSourceSelectionWindow;
+class PluginManager;
+class ProcessorAction;
+struct ChannelKey
+{
+    int inputNodeId;
+    int inputIndex;
+    int outputNodeId;
+    int outputIndex;
 
-struct ProcessorDescription {
-    bool fromProcessorList;
-    String processorName;
-    int processorType;
-    int processorIndex;
-    String libName;
-    int libVersion;
-    bool isSource;
-    bool isSink;
-    int nodeId;
+    bool operator< (const ChannelKey& key) const
+    {
+        return std::tie (inputNodeId, inputIndex, outputNodeId, outputIndex)
+               < std::tie (key.inputNodeId, key.inputIndex, key.outputNodeId, key.outputIndex);
+    }
 };
 
 /**
@@ -62,117 +63,209 @@ struct ProcessorDescription {
        AudioNode, Configuration, MessageCenter
 */
 
-class ProcessorGraph    : public AudioProcessorGraph
-                        , public ChangeListener
+class TESTABLE ProcessorGraph : public AudioProcessorGraph, public ChangeListener
 {
 public:
-    ProcessorGraph();
-    ~ProcessorGraph();
-
-    GenericProcessor* createProcessor(ProcessorDescription& description,
-                         GenericProcessor* sourceNode = nullptr,
-                         GenericProcessor* destNode = nullptr,
-                         bool signalChainIsLoading=false);
-    GenericProcessor* createProcessorFromDescription(ProcessorDescription& description);
-    
-    bool checkForNewRootNodes(GenericProcessor* processor,
-                              bool processorBeingAdded = true,
-                              bool processorBeingMoved = false);
-    
-    void moveProcessor(GenericProcessor*, GenericProcessor* newSource = nullptr, GenericProcessor* newDest = nullptr,
-                       bool moveDownstream = true);
-
-    void removeProcessor(GenericProcessor* processor);
-    Array<GenericProcessor*> getListOfProcessors();
-    
-    GenericProcessor* getProcessorWithNodeId(int nodeId);
-    
-    Array<GenericProcessor*> getRootNodes() {return rootNodes;}
-    
-    Array<GenericEditor*> getVisibleEditors(GenericProcessor* processor);
-
-    
-    void updateSettings(GenericProcessor* processor, bool signalChainIsLoading = false);
-    void updateViews(GenericProcessor* processor);
-    void clearSignalChain();
-    void deleteNodes(Array<GenericProcessor*> nodesToDelete);
-
-    bool enableProcessors();
-    bool disableProcessors();
-
-    Array<RecordNode*> getRecordNodes();
-    AudioNode* getAudioNode();
-    MessageCenter* getMessageCenter();
-    
-    bool hasRecordNode();
-
-    void updateConnections();
-
-    bool processorWithSameNameExists(const String& name);
-
-    void changeListenerCallback(ChangeBroadcaster* source);
-
-    /** Loops through processors and restores parameters, if they're available. */
-    void restoreParameters();
-    
-    //void loadParametersFromXml(GenericProcessor*);
-
-    void updatePointers();
-
-    void setRecordState(bool);
-
-    void refreshColors();
-
-    void createDefaultNodes();
-
-	void setTimestampSource(int sourceIndex, int subIdx);
-
-	void getTimestampSources(Array<const GenericProcessor*>& validSources, int& selectedSource, int& selectedSubIdx) const;
-
-	void getTimestampSources(int& selectedSource, int& selectedSubIdx) const;
-
-	int64 getGlobalTimestamp(bool softwareOnly) const;
-
-	float getGlobalSampleRate(bool softwareOnly) const;
-
-	uint32 getGlobalTimestampSourceFullId() const;
-
-	void setTimestampWindow(TimestampSourceSelectionWindow* window);
-    
-    void viewSignalChain(int index);
-
-private:
-    int currentNodeId;
-    
-    bool isLoadingSignalChain;
-    
-
-
+    /* IDs for default processors*/
     enum nodeIds
     {
-        RECORD_NODE_ID = 900,
         AUDIO_NODE_ID = 901,
         OUTPUT_NODE_ID = 902,
         MESSAGE_CENTER_ID = 904
     };
 
+    /* Constructor*/
+    ProcessorGraph (bool isConsoleApp);
+
+    /* Destructor */
+    ~ProcessorGraph();
+
+    /* Creates a new processor.*/
+    GenericProcessor* createProcessor (Plugin::Description& description,
+                                       GenericProcessor* sourceNode = nullptr,
+                                       GenericProcessor* destNode = nullptr,
+                                       bool signalChainIsLoading = false,
+                                       bool undoingDelete = false);
+
+    /* Determines which processor to create, based on the description provided*/
+    std::unique_ptr<GenericProcessor> createProcessorFromDescription (Plugin::Description& description);
+
+    /* Checks whether an action has create the need for new 'root' processors (first in signal chain)*/
+    bool checkForNewRootNodes (GenericProcessor* processor,
+                               bool processorBeingAdded = true,
+                               bool processorBeingMoved = false);
+
+    /* Moves a processor to a new location in the signal chain. */
+    void moveProcessor (GenericProcessor*, GenericProcessor* newSource = nullptr, GenericProcessor* newDest = nullptr, bool moveDownstream = true);
+
+    /* Remove a processor from the signal chain*/
+    void removeProcessor (GenericProcessor* processor);
+
+    void connectMergerSource (GenericProcessor* merger, GenericProcessor* sourceNode, int mergerPath);
+
+    /* Returns pointers to all of the processors in the signal chain*/
+    Array<GenericProcessor*> getListOfProcessors();
+
+    /* Finds a processor based on its ID*/
+    GenericProcessor* getProcessorWithNodeId (int nodeId);
+
+    /* Returns all of the 'root nodes' (first processors in signal chain)*/
+    Array<GenericProcessor*> getRootNodes() { return rootNodes; }
+
+    /* Returns a list of processor editors that are currently visible*/
+    Array<GenericEditor*> getVisibleEditors (GenericProcessor* processor);
+
+    /* Updates the settings of all processors downstream of the specified processor*/
+    void updateSettings (GenericProcessor* processor, bool signalChainIsLoading = false);
+
+    /* Updates the views (EditorViewport and GraphView) of all processors downstream of the specified processor*/
+    void updateViews (GenericProcessor* processor, bool updateGraphViewer = false);
+
+    /* Clears the signal chain.*/
+    void clearSignalChain();
+
+    /* Removes the specified processors.*/
+    void deleteNodes (Array<GenericProcessor*> nodesToDelete);
+
+    /* Checks if all processors are enabled*/
+    bool isReady();
+
+    /* Creates connections in signal chain*/
+    void updateConnections();
+
+    /* Connects two processors if not already connected*/
+    void reconnectProcessors (int srcNodeId, int destNodeId);
+
+    /* Calls startAcquisition() for all processors*/
+    void startAcquisition();
+
+    /* Calls stopAcquisition() for all processors*/
+    void stopAcquisition();
+
+    /* Returns a list of all RecordNodes in the signal chain*/
+    Array<RecordNode*> getRecordNodes();
+
+    /* Returns a pointer to the AudioNode processor*/
+    AudioNode* getAudioNode();
+
+    /* Returns a pointer to the MessageCenter processor*/
+    MessageCenter* getMessageCenter();
+
+    /* Returns true if the signal chain has ast least one RecordNode*/
+    bool hasRecordNode();
+
+    /* Broadcasts a message to all processors during acquisition*/
+    void broadcastMessage (String msg);
+
+    /* Sends a configuration message to a particular processor, while acquisition is paused*/
+    String sendConfigMessage (GenericProcessor* processor, String msg);
+
+    /* Returns true if there's an equivalent processor in the signal chain*/
+    bool processorWithSameNameExists (const String& name);
+
+    /* Respond to a change event*/
+    void changeListenerCallback (ChangeBroadcaster* source);
+
+    /** Loops through processors and restores parameters, if they're available. */
+    void restoreParameters();
+
+    /** Returns a list of all undoable actions for a particular processor ID */
+    std::vector<ProcessorAction*> getUndoableActions (int nodeId);
+
+    /** Loops through any undoable actions for the processor ID and restores the pointer to the processor */
+    void updateUndoableActions (int nodeId);
+
+    /* Updates the buffer size used for the process() callbacks*/
+    void updateBufferSize();
+
+    /* Turns recording on (true) and off (false)*/
+    void setRecordState (bool);
+
+    /* Applies new colours to processors in the signal chain*/
+    void refreshColours();
+
+    /* Creates the nodes that exist in every signal chain (AudioNode, MessageCenter) */
+    void createDefaultNodes();
+
+    /* Makes a particular branch of the signal chain visible, without updating any settings */
+    void viewSignalChain (int index);
+
+    /** Returns software time, independent of any processor timestamps */
+    int64 getGlobalTimestamp() const;
+
+    /** Gets sample rate of software clock (1000 Hz) */
+    float getGlobalSampleRate() const;
+
+    /** Gets the definition of the global timestamp source */
+    String getGlobalTimestampSource() const;
+
+    /** Returns the stream ID for a particular node/channel combination */
+    static int getStreamIdForChannel (Node& node, int channel);
+
+    /** Returns true if all record nodes are synchronized */
+    bool allRecordNodesAreSynchronized();
+
+    /** Returns true if all record nodes have valid recording directories */
+    bool allRecordNodeDirectoriesAreValid();
+
+    /** Saves processor graph to XML */
+    void saveToXml (XmlElement* xml);
+
+    /** Converts information about a given processor to XML. */
+    XmlElement* createNodeXml (GenericProcessor*, bool isStartOfSignalChain);
+
+    /** Converts XML parameters into a new GenericProcessor object */
+    GenericProcessor* createProcessorAtInsertionPoint (XmlElement* parametersAsXml,
+                                                       int insertionPt,
+                                                       bool ignoreNodeId);
+
+    /** Loads processor graph to XML */
+    void loadFromXml (XmlElement* xml);
+
+    /** Returns a plugin description from XML settings */
+    Plugin::Description getDescriptionFromXml (XmlElement* settings, bool ignoreNodeId);
+
+    /** Creates an EmptyProcessor source for the given destination processor */
+    void createEmptyProcessor (GenericProcessor* destProcessor, int rootIndex = -1, bool replaceRoot = false);
+
+    /** Returns a pointer to the Plugin Manager object */
+    PluginManager* getPluginManager();
+
+    UndoManager* getUndoManager() noexcept { return undoManager.get(); }
+
+private:
+    /* Disconnect all processors*/
     void clearConnections();
 
-    void connectProcessors(GenericProcessor* source, GenericProcessor* dest,
-        bool connectContinuous, bool connectEvents);
-    void connectProcessorToAudioNode(GenericProcessor* source);
-    void connectProcessorToMessageCenter(GenericProcessor* source);
+    /* Connect a source processor and a destination processor*/
+    void connectProcessors (GenericProcessor* source,
+                            GenericProcessor* dest,
+                            bool connectContinuous,
+                            bool connectEvents);
 
-	int64 m_startSoftTimestamp{ 0 };
-	const GenericProcessor* m_timestampSource{ nullptr };
-	int m_timestampSourceSubIdx;
-	Array<const GenericProcessor*> m_validTimestampSources;
-	WeakReference<TimestampSourceSelectionWindow> m_timestampWindow;
-    
+    /* Connect a processor to the AudioNode*/
+    void connectAudioMonitorToAudioNode (GenericProcessor* source);
+
+    /* Connect a processor to the MessageCenter*/
+    void connectProcessorToMessageCenter (GenericProcessor* source);
+
     Array<GenericProcessor*> rootNodes;
 
+    Array<GenericProcessor*> processorArray;
+
+    std::unique_ptr<PluginManager> pluginManager;
+
+    std::unique_ptr<UndoManager> undoManager;
+
+    OwnedArray<GenericProcessor> emptyProcessors;
+
+    int currentNodeId;
+
+    bool isLoadingSignalChain;
+
+    bool isConsoleApp;
+
+    int insertionPoint;
 };
 
-
-
-#endif  // __PROCESSORGRAPH_H_124F8B50__
+#endif // __PROCESSORGRAPH_H_124F8B50__

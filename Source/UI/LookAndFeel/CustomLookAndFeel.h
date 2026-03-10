@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -24,7 +24,49 @@
 #ifndef __CUSTOMLOOKANDFEEL_H_6B021009__
 #define __CUSTOMLOOKANDFEEL_H_6B021009__
 
+#include "../../TestableExport.h"
 #include <JuceHeader.h>
+
+namespace ProcessorColour
+{
+enum IDs
+{
+    PROCESSOR_COLOUR = 801,
+    FILTER_COLOUR = 802,
+    SINK_COLOUR = 803,
+    SOURCE_COLOUR = 804,
+    UTILITY_COLOUR = 805,
+    RECORD_COLOUR = 806,
+    AUDIO_COLOUR = 807,
+    SYNC_COLOUR = 808
+};
+}
+
+enum ThemeColours
+{
+    componentBackground = 0x9001,
+    componentParentBackground,
+    windowBackground,
+    widgetBackground,
+    controlPanelBackground,
+    controlPanelText,
+    menuBackground,
+    menuHighlightText,
+    menuHighlightBackground,
+    outline,
+    defaultText,
+    defaultFill,
+    highlightedText,
+    highlightedFill,
+    dropShadowColour
+};
+
+enum ColourTheme
+{
+    LIGHT,
+    MEDIUM,
+    DARK
+};
 
 /**
 
@@ -37,150 +79,177 @@
 
 */
 
-class CustomLookAndFeel : public LookAndFeel_V2
+class TESTABLE CustomLookAndFeel : public LookAndFeel_V4
 {
 public:
+    /** Constructor */
     CustomLookAndFeel();
+
+    /** Destructor */
     ~CustomLookAndFeel();
 
+    std::map<ColourTheme, std::map<ThemeColours, Colour>> themeColoursMap;
+
+    /** Set colour theme*/
+    void setTheme (ColourTheme theme);
+
     // ======== custom typeface getter: =============================
-    Typeface::Ptr getTypefaceForFont(const Font& font);
+    Typeface::Ptr getTypefaceForFont (const Font& font) override;
 
     // ======== custom scroll bar methods: =============================
 
-    void drawScrollbarButton(Graphics& g,
-                             ScrollBar& scrollbar,
-                             int width, int height,
-                             int buttonDirection,
-                             bool isScrollBarVertical,
-                             bool isMouseOverButton,
-                             bool isButtonDown);
+    void drawScrollbarButton (Graphics& g,
+                              ScrollBar& scrollbar,
+                              int width,
+                              int height,
+                              int buttonDirection,
+                              bool isScrollBarVertical,
+                              bool isMouseOverButton,
+                              bool isButtonDown) override;
 
-    void drawScrollbar(Graphics& g,
-                       ScrollBar& scrollbar,
-                       int x, int y,
-                       int width, int height,
-                       bool isScrollbarVertical,
-                       int thumbStartPosition,
-                       int thumbSize,
-                       bool isMouseOver,
-                       bool isMouseDown);
+    void drawScrollbar (Graphics& g,
+                        ScrollBar& scrollbar,
+                        int x,
+                        int y,
+                        int width,
+                        int height,
+                        bool isScrollbarVertical,
+                        int thumbStartPosition,
+                        int thumbSize,
+                        bool isMouseOver,
+                        bool isMouseDown) override;
 
+    // ======== custom tooltip methods: ============================
+    // juce::Rectangle<int> getTooltipBounds(const String &tipText, Point<int> screenPos, juce::Rectangle<int> parentArea) override;
+
+    // void drawTooltip(Graphics &, const String &text, int width, int height) override;
+
+    // TextLayout layoutTooltipText(const String& text, Colour colour);
 
     // ======== custom slider methods: =============================
 
-    void drawLinearSliderThumb(Graphics& g,
-                               int x, int y,
-                               int width, int height,
-                               float sliderPos,
-                               float minSliderPos,
-                               float maxSliderPos,
-                               const Slider::SliderStyle style,
-                               Slider& slider);
+    void drawLinearSlider (Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos, float maxSliderPos, Slider::SliderStyle, Slider&) override;
 
-    void drawLinearSliderBackground(Graphics& g,
-                                    int x, int y,
-                                    int width, int height,
-                                    float /*sliderPos*/,
-                                    float /*minSliderPos*/,
-                                    float /*maxSliderPos*/,
-                                    const Slider::SliderStyle /*style*/,
-                                    Slider& slider);
+    int getSliderThumbRadius (Slider& slider) override;
 
-
-    int getSliderThumbRadius(Slider& slider);
-
-    void drawSliderKnob(Graphics& g,
-                        const float x, const float y,
-                        const float diameter,
-                        const Colour& colour,
-                        const float outlineThickness) throw();
-
-    void drawGlassPointer(Graphics& g,
-                          const float x, const float y,
-                          const float diameter,
-                          const Colour& colour, const float outlineThickness,
-                          const int direction) throw();
-
-    Button* createSliderButton(Slider& s, bool	isIncrement);
+    void drawPointer (Graphics&, float x, float y, float diameter, const Colour&, int direction) noexcept;
 
     // ======== custom combo box methods: =============================
 
-    void drawComboBox(Graphics& g, int width, int height,
-                      const bool isButtonDown,
-                      int buttonX, int buttonY,
-                      int buttonW, int buttonH,
-                      ComboBox& box);
-    
+    void drawComboBox (Graphics& g, int width, int height, const bool isButtonDown, int buttonX, int buttonY, int buttonW, int buttonH, ComboBox& box) override;
+
     Font getComboBoxFont (ComboBox& box) override;
 
-    // ========= custom popup menu methods: ===========================
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override;
 
-    void drawPopupMenuBackground (Graphics&, int width, int height);
-        
+    // ========= custom popup menu & menu bar methods: ===========================
+
+    void drawPopupMenuBackground (Graphics&, int width, int height) override;
+
     Font getPopupMenuFont() override;
 
     void drawMenuBarBackground (Graphics&, int width, int height, bool isMouseOverBar, MenuBarComponent&) override;
+
+    Font getMenuBarFont (MenuBarComponent&, int itemIndex, const String& itemText) override;
 
     // ========= custom button methods: ===========================
 
     void drawButtonBackground (Graphics& g,
                                Button& button,
                                const Colour& backgroundColour,
-                               bool isMouseOverButton, bool isButtonDown) override;
+                               bool isMouseOverButton,
+                               bool isButtonDown) override;
 
     void drawButtonText (Graphics& g,
                          TextButton& button,
-                         bool isMouseOverButton, bool isButtonDown) override;
+                         bool isMouseOverButton,
+                         bool isButtonDown) override;
 
     Font getTextButtonFont (TextButton&, int buttonHeight) override;
 
     // ========= custom toggle button methods: ===========================
-    void drawToggleButton (Graphics&, ToggleButton&,
-                           bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
-    
-    void drawTickBox (Graphics&, Component&,
-                      float x, float y, float w, float h,
-                      bool ticked, bool isEnabled,
-                      bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
-    
+    void drawToggleButton (Graphics&, ToggleButton&, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+
+    void drawTickBox (Graphics&, Component&, float x, float y, float w, float h, bool ticked, bool isEnabled, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+
     Path getTickShape (float height) override;
 
     // ========= custom progress bar methods: ===========================
-    void drawProgressBar (Graphics&, ProgressBar&, int width, int height, 
-                          double progress, const String& textToShow) override;
+    void drawProgressBar (Graphics&, ProgressBar&, int width, int height, double progress, const String& textToShow) override;
 
+    // ========= custom document window methods: ===========================
+    Button* createDocumentWindowButton (int) override;
+    void positionDocumentWindowButtons (DocumentWindow&, int, int, int, int, Button*, Button*, Button*, bool) override;
+    void drawDocumentWindowTitleBar (DocumentWindow&, Graphics&, int, int, int, int, const Image*, bool) override;
+
+    // ========= custom Alert Window methods: ===========================
+    AlertWindow* createAlertWindow (const String& title, const String& message, const String& button1, const String& button2, const String& button3, MessageBoxIconType iconType, int numButtons, Component* associatedComponent) override;
+    void drawAlertBox (Graphics&, AlertWindow&, const juce::Rectangle<int>& textArea, TextLayout&) override;
+    int getAlertWindowButtonHeight() override;
+    Font getAlertWindowTitleFont() override;
+    Font getAlertWindowMessageFont() override;
+    Font getAlertWindowFont() override;
+
+    // ======== custom TabButton methods: ================================
+    int getTabButtonSpaceAroundImage() override;
+    int getTabButtonOverlap (int tabDepth) override;
+    int getTabButtonBestWidth (TabBarButton&, int tabDepth) override;
+    juce::Rectangle<int> getTabButtonExtraComponentBounds (const TabBarButton&, juce::Rectangle<int>& textArea, Component& extraComp) override;
+
+    void drawTabButton (TabBarButton&, Graphics&, bool isMouseOver, bool isMouseDown) override;
+    Font getTabButtonFont (TabBarButton&, float height) override;
+    void drawTabButtonText (TabBarButton&, Graphics&, bool isMouseOver, bool isMouseDown) override;
+    void drawTabbedButtonBarBackground (TabbedButtonBar&, Graphics&) override;
+    void drawTabAreaBehindFrontButton (TabbedButtonBar&, Graphics&, int w, int h) override;
+
+    void createTabButtonShape (TabBarButton&, Path&, bool isMouseOver, bool isMouseDown) override;
+    void fillTabButtonShape (TabBarButton&, Graphics&, const Path&, bool isMouseOver, bool isMouseDown) override;
+
+    // ======== custom CallOutBox method: ================================
+    void drawCallOutBoxBackground (CallOutBox&, Graphics&, const Path&, Image&) override;
+
+    // ======== custom TableHeaderComponent methods: ================================
+    void drawTableHeaderBackground (Graphics&, TableHeaderComponent&) override;
+
+    void drawTableHeaderColumn (Graphics&, TableHeaderComponent&, const String& columnName, int columnId, int width, int height, bool isMouseOver, bool isMouseDown, int columnFlags) override;
+
+    // ======== custom Resizable Component methods: ================================
+    void drawResizableFrame (Graphics&, int w, int h, const BorderSize<int>&) override;
+    void fillResizableWindowBackground (Graphics&, int w, int h, const BorderSize<int>&, ResizableWindow&) override;
+    void drawResizableWindowBorder (Graphics&, int w, int h, const BorderSize<int>& border, ResizableWindow&) override;
 
 private:
-
-    // UNCOMMENT AFTER UPDATE
-    // this maps strings to customtypeface pointers
-    HashMap<String, Typeface::Ptr> typefaceMap;
-
-    MemoryInputStream
-    cpmonoExtraLightStream,
-    cpmonoLightStream,
-    cpmonoPlainStream,
-    cpmonoBoldStream,
-    cpmonoBlackStream,
-    misoRegularStream,
-    silkscreenStream;
-
     Typeface::Ptr
-    cpmonoExtraLight,
-    cpmonoLight,
-    cpmonoPlain,
-    cpmonoBold,
-    cpmonoBlack,
-    misoRegular,
-    silkscreen,
-    firasansExtraLight,
-    firasansRegular,
-    firasansSemiBold,
-    firasansExtraBold;
+
+        cpmonoExtraLight,
+        cpmonoLight,
+        cpmonoPlain,
+        cpmonoBold,
+
+        firaCodeLight,
+        firaCodeMedium,
+        firaCodeRetina,
+        firaCodeRegular,
+        firaCodeSemiBold,
+        firaCodeBold,
+
+        firaSansExtraLight,
+        firaSansRegular,
+        firaSansSemiBold,
+
+        silkscreen,
+
+        nimbusSans,
+
+        interBold,
+        interLight,
+        interMedium,
+        interRegular,
+        interSemiBold;
 
     Font getCommonMenuFont();
+
+    void initializeColours();
 };
 
-
-#endif  // __CUSTOMLOOKANDFEEL_H_6B021009__
+#endif // __CUSTOMLOOKANDFEEL_H_6B021009__

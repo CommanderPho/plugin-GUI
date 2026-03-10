@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -18,220 +18,595 @@
 
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 */
 
 #ifndef __PARAMETEREDITOR_H_44537DA9__
 #define __PARAMETEREDITOR_H_44537DA9__
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
-#include "../GenericProcessor/GenericProcessor.h"
-#include "../Editors/ChannelSelector.h"
-#include "../PluginManager/OpenEphysPlugin.h"
+
+#include "../Editors/PopupChannelSelector.h"
+#include "../Editors/PopupTimeEditor.h"
+#include "../Editors/SyncLineSelector.h"
+#include "../Synchronizer/Synchronizer.h"
 #include "Parameter.h"
-#include <stdio.h>
 
-class ParameterButton;
-class ParameterSlider;
-class ParameterCheckbox;
+#include "../../UI/LookAndFeel/CustomLookAndFeel.h"
 
+/** 
+    Base class for ParameterEditors
 
-/** Used to edit numeric parameters.  */
-class PLUGIN_API ParameterLabel : public Component
-                                , public Label::Listener
+    All custom ParameterEditors must inherit from this class.
+*/
+class PLUGIN_API ParameterEditor : public Component,
+                                   public Parameter::Listener
 {
 public:
-    class Listener
+    /** Constructor */
+    ParameterEditor (Parameter* param_) : param (param_), name (param_->getName())
     {
-    public:
-        virtual ~Listener() {}
+        if (param->getKey().compare ("UNKNOWN") != 0)
+            param->addListener (this);
 
-        virtual void parameterLabelValueChanged (ParameterLabel* label) = 0;
+        layout = Layout::nameOnRight;
+
+        m_updateOnSelectedStreamChanged = true;
+    }
+
+    /** Destructor */
+    virtual ~ParameterEditor()
+    {
+        if (param != nullptr)
+            param->removeListener (this);
+    }
+
+    /** Used to specify layout */
+    enum Layout
+    {
+        nameOnTop,
+        nameOnBottom,
+        nameOnLeft,
+        nameOnRight,
+        nameHidden
     };
 
-    ParameterLabel (const String& labelName, double minValue, double maxValue, double defaultValue);
+    /** Sets the layout for this editor */
+    void setLayout (Layout layout);
 
-    void resized() override;
+    /** Implements Parameter::Listener */
+    void parameterChanged (Parameter* param) override
+    {
+        if (MessageManager::getInstance()->isThisTheMessageThread())
+            this->updateView();
+        else //called from HTTPServer thread
+            MessageManager::callAsync ([this]
+                                       { this->updateView(); });
+    }
 
+    /** Implements Parameter::Listener */
+    void removeParameter (Parameter* param_) override
+    {
+        if (param == param_)
+        {
+            const MessageManagerLock mml;
+
+            param = nullptr;
+            updateView();
+        }
+    }
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() = 0;
+
+    /** Sets the parameter corresponding to this editor*/
+    void setParameter (Parameter* newParam)
+    {
+        if (param != nullptr)
+            param->removeListener (this);
+
+        if (newParam != nullptr)
+        {
+            newParam->addListener (this);
+            setEnabled (newParam->isEnabled());
+        }
+
+        param = newParam;
+
+        const MessageManagerLock mml;
+        updateView();
+    }
+
+    void parameterEnabled (bool isParamEnabled) override
+    {
+        setEnabled (isParamEnabled);
+    }
+
+    /** Returns true if this editor should be disabled during acquisition*/
+    bool shouldDeactivateDuringAcquisition()
+    {
+        if (param != nullptr)
+            return param->shouldDeactivateDuringAcquisition();
+        else
+            return false;
+    }
+
+    /** Returns true if this editor should update when the selected stream is changed */
+    bool shouldUpdateOnSelectedStreamChanged()
+    {
+        return m_updateOnSelectedStreamChanged;
+    }
+
+    /** Disables editor updates when the selected stream has changes 
+     * @see RecordNode Sync Line editors
+    */
+    void disableUpdateOnSelectedStreamChanged()
+    {
+        m_updateOnSelectedStreamChanged = false;
+    }
+
+    /** Returns the name of the underlying parameter*/
+    const String getParameterName() { return name; }
+
+    /** Returns a pointer to the parameter name label, for customization */
+    Label* getLabel() { return label.get(); }
+
+    /** Returns a pointer to the parameter editor element for customization */
+    Component* getEditor() { return editor; }
+
+protected:
+    Parameter* param;
+
+    String name;
+
+    std::unique_ptr<Label> label = nullptr;
+    Component* editor = nullptr;
+
+    Layout layout;
+
+    /** Updates label and editor bounds based on layout */
+    void updateBounds();
+
+    bool m_updateOnSelectedStreamChanged;
+};
+
+/** 
+    An editable label that only accepts specific characters
+*/
+class PLUGIN_API CustomTextBox : public Label
+{
+public:
+    /** Constructor */
+    CustomTextBox (const String& name, const String& text, const String& allowedCharacters, const String& units = "")
+        : Label (name, text),
+          allowedChars (allowedCharacters),
+          units (units) {};
+
+    /** Destructor */
+    ~CustomTextBox() {};
+
+    /** Creates the editor component */
+    TextEditor* createEditorComponent() override;
+
+    void paint (Graphics& g) override;
+
+private:
+    String allowedChars;
+    String units;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CustomTextBox)
+};
+
+/** 
+    Allows parameters to be changed via text box.
+
+    Only valid for IntParameter and FloatParameter
+
+*/
+class PLUGIN_API TextBoxParameterEditor : public ParameterEditor,
+                                          public Label::Listener
+{
+public:
+    /** Constructor */
+    TextBoxParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
+
+    /** Destructor */
+    virtual ~TextBoxParameterEditor() {}
+
+    /** Called when the text box contents are changed*/
     void labelTextChanged (Label* label) override;
 
-    double getValue() const noexcept;
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
 
-    void setValue (double value, NotificationType notificationType = sendNotificationAsync);
-    void setInfoFont  (Font font);
-    void setValueFont (Font font);
+    /** Returns a pointer to the value label, for customization */
+    Label* getValueLabel() { return valueTextBox.get(); }
 
-    void addListener    (Listener* listener);
-    void removeListener (Listener* listener);
-
-    bool isEnabled;
+    /** Sets sub-component locations */
+    virtual void resized() override;
 
 private:
-    double m_minValue;
-    double m_maxValue;
-    double m_defaultValue;
-
-    Label m_infoLabel;
-    Label m_valueLabel;
-
-    Font m_infoFont;
-    Font m_valueFont;
-
-    ListenerList<Listener> m_listeners;
-
-    // ========================================================================
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ParameterLabel);
+    std::unique_ptr<CustomTextBox> valueTextBox;
 };
 
+class PLUGIN_API CustomToggleButton : public ToggleButton
+{
+public:
+    CustomToggleButton() : ToggleButton ("") {}
+    ~CustomToggleButton() {}
+
+    void paintButton (Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+};
 
 /**
-    Automatically creates an interactive editor for a particular
-    parameter.
+    Allows parameters to be changed via a check box.
 
-    @see GenericEditor, GenericProcessor, Parameter
+    Only valid for BooleanParameter
+
 */
-class PLUGIN_API ParameterEditor : public Component
-                                 , public Button::Listener
-                                 , public Slider::Listener
-                                 , public ParameterLabel::Listener
+class PLUGIN_API ToggleParameterEditor : public ParameterEditor,
+                                         public Button::Listener
 {
 public:
-    ParameterEditor (GenericProcessor* proccessor, Parameter* parameter, Font labelFont);
+    /** Constructor */
+    ToggleParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
 
-    /** Returns true if the editor should be treated as standalone and should
-        have his own custom bounds. */
-    bool hasCustomBounds() const noexcept;
+    /** Destructor */
+    virtual ~ToggleParameterEditor() {}
 
-    /** Returns the desired bounds for editor. */
-    const juce::Rectangle<int>& getDesiredBounds() const noexcept;
+    /** Responds to checkbox clicks */
+    void buttonClicked (Button* label) override;
 
-    void parentHierarchyChanged() override;
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
 
-    void buttonClicked (Button* buttonThatWasClicked) override;
-    void sliderValueChanged (Slider* sliderWhichValueHasChanged) override;
-
-    void parameterLabelValueChanged (ParameterLabel* parameterLabel) override;
-
-    void setChannelSelector (ChannelSelector* channelSelector);
-
-    // for inactivation during acquisition:
-    void setEnabled (bool isEnabled);
-    void updateChannelSelectionUI();
-
-    int desiredWidth;
-    int desiredHeight;
-
-    bool shouldDeactivateDuringAcquisition;
-
+    /** Sets sub-component locations */
+    virtual void resized() override;
 
 private:
-    bool m_activationState;
-
-    Parameter* m_parameter;
-    GenericProcessor* m_processor;
-    ChannelSelector* m_channelSelector;
-
-    OwnedArray<ParameterSlider>     m_sliderArray;
-    OwnedArray<ParameterButton>     m_buttonArray;
-    OwnedArray<ParameterCheckbox>   m_checkboxArray;
-    OwnedArray<ParameterLabel>      m_parameterLabelsArray;
-    OwnedArray<Label>               m_labelsArray;
-
-    Array<int> m_buttonIdArray;
-    Array<int> m_sliderIdArray;
-    Array<int> m_checkboxIdArray;
-
-    juce::Rectangle<int> m_desiredBounds;
-
-    enum
-    {
-        LEFT,
-        MIDDLE,
-        RIGHT
-    };
+    std::unique_ptr<CustomToggleButton> toggleButton;
 };
 
+/**
+    Allows parameters to be changed via combo box.
 
-/** Used to edit discrete parameters.  */
-class PLUGIN_API ParameterButton : public Button
+    Only valid for BooleanParameter, IntParameter, and CategoricalParameter
+
+*/
+class PLUGIN_API ComboBoxParameterEditor : public ParameterEditor,
+                                           public ComboBox::Listener
 {
 public:
-    ParameterButton (var value, int buttonType, Font labelFont);
+    /** Constructor */
+    ComboBoxParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
 
-    bool isEnabled;
-    //Used to mark if unused, usedByActive, or usedby inactive
-    int colorState;
+    /** Destructor */
+    virtual ~ComboBoxParameterEditor() {}
 
+    /** Responds to combo box clicks */
+    void comboBoxChanged (ComboBox* comboBox) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
 
 private:
+    std::unique_ptr<ComboBox> valueComboBox;
+
+    int offset;
+};
+
+class PLUGIN_API BoundedValueEditor : public Label
+{
+public:
+    /** Constructor (float) */
+    BoundedValueEditor (float min, float max, float step, String units_ = "")
+        : Label ("", ""), minValue (double (min)), maxValue (double (max)), stepSize (double (step)), units (units_)
+    {
+        setEditable (true, true, false);
+    }
+
+    /** Constructor (int) */
+    BoundedValueEditor (int min, int max, int step, String units_ = "")
+        : Label ("", ""), minValue (double (min)), maxValue (double (max)), stepSize (double (step)), units (units_)
+    {
+        setEditable (true, true, false);
+    }
+
+    /** Destructor */
+    ~BoundedValueEditor() {};
+
+    /** Customize text location while editing */
+    TextEditor* createEditorComponent() override;
+
+    /** Mouse event handlers */
+    void mouseDrag (const MouseEvent& event) override;
+
+    void mouseUp (const MouseEvent&) override;
+
+private:
+    void paint (Graphics& g) override;
+
+    bool mouseWasDragged = false;
+
+    double minValue;
+    double maxValue;
+    double stepSize;
+
+    String units;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BoundedValueEditor)
+};
+
+/**
+    Allows bounded parameters to be changed via a custom label editor
+
+    Only valid for IntParameter and FloatParameter
+
+*/
+class PLUGIN_API BoundedValueParameterEditor : public ParameterEditor,
+                                               public Label::Listener
+{
+public:
+    /** Constructor */
+    BoundedValueParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
+
+    /** Destructor */
+    virtual ~BoundedValueParameterEditor() {}
+
+    /** Responds to label value changes */
+    void labelTextChanged (Label* label) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
+
+private:
+    std::unique_ptr<BoundedValueEditor> valueEditor;
+};
+
+/**
+    Creates a special editor for a SelectedChannelsParameter
+
+    Displays all of the channels in the currently active DataStream,
+    and makes it possible to select them by clicking.
+
+*/
+class PLUGIN_API SelectedChannelsParameterEditor : public ParameterEditor,
+                                                   public Button::Listener,
+                                                   public PopupChannelSelector::Listener
+{
+public:
+    /** Constructor */
+    SelectedChannelsParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
+
+    /** Destructor */
+    virtual ~SelectedChannelsParameterEditor() {}
+
+    /** Displays the PopupChannelSelector*/
+    void buttonClicked (Button* label) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Get selected channels */
+    Array<int> getSelectedChannels() override;
+
+    /** Responds to changes in the PopupChannelSelector*/
+    void channelStateChanged (Array<int> selectedChannels) override;
+
+    /** Get the number of channels */
+    int getChannelCount() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
+
+private:
+    std::unique_ptr<TextButton> button;
+};
+
+class PLUGIN_API SelectedStreamParameterEditor : public ParameterEditor,
+                                                 public ComboBox::Listener
+{
+public:
+    /** Constructor */
+    SelectedStreamParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
+
+    /** Destructor */
+    virtual ~SelectedStreamParameterEditor() {}
+
+    /** Responds to combo box clicks */
+    void comboBoxChanged (ComboBox* comboBox) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
+
+private:
+    std::unique_ptr<ComboBox> valueComboBox;
+};
+
+/**
+    Creates a special editor for a MaskChannelsParameter
+
+    Displays all of the channels in the currently active DataStream,
+    and makes it possible to select them by clicking.
+
+*/
+class PLUGIN_API MaskChannelsParameterEditor : public ParameterEditor,
+                                               public Button::Listener,
+                                               public PopupChannelSelector::Listener
+{
+public:
+    /** Constructor */
+    MaskChannelsParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
+
+    /** Destructor */
+    virtual ~MaskChannelsParameterEditor() {}
+
+    /** Displays the PopupChannelSelector*/
+    void buttonClicked (Button* label) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Get selected channels */
+    Array<int> getSelectedChannels() override;
+
+    /** Responds to changes in the PopupChannelSelector*/
+    void channelStateChanged (Array<int> selectedChannels) override;
+
+    /** Get the number of channels */
+    int getChannelCount() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
+
+private:
+    std::unique_ptr<Button> button;
+};
+
+/**
+    
+    Button for selecting a sync line for a particular data stream
+    Shows the synchronization status of the stream as well as whether 
+    it is the main stream or not
+ */
+class PLUGIN_API SyncControlButton : public Button,
+                                     public Timer
+{
+public:
+    /** Constructor */
+    SyncControlButton (SynchronizingProcessor* node,
+                       const String& name,
+                       String streamKey,
+                       int ttlLineCount = 8);
+
+    /** Destructor */
+    ~SyncControlButton();
+
+    /** Creates the sync selection interface */
+    //void mouseUp(const MouseEvent &event) override;
+
+    String streamKey;
+    bool isPrimary;
+    int ttlLineCount;
+
+private:
+    /** Checks whether the underlying stream is synchronized */
+    void timerCallback() override;
+
+    /** Renders the button */
     void paintButton (Graphics& g, bool isMouseOver, bool isButtonDown) override;
 
-    void resized() override;
+    /** Called when popup selection interface is closed */
+    //void componentBeingDeleted(Component &component);
 
-    int type;
-
-    Path outlinePath;
-
-    const String valueString;
-
-    Font font;
-
-    ColourGradient selectedGrad;
-    ColourGradient selectedOverGrad;
-    ColourGradient usedByNonActiveGrad;
-    ColourGradient usedByNonActiveOverGrad;
-    ColourGradient neutralGrad;
-    ColourGradient neutralOverGrad;
-    ColourGradient deactivatedGrad;
-
-    enum
-    {
-        LEFT,
-        MIDDLE,
-        RIGHT
-    };
+    SynchronizingProcessor* node;
 };
 
+/**
+    Creates a special popup editor for a TtlLineParameter
 
-/** Used to edit boolean parameters.  */
-class PLUGIN_API ParameterCheckbox : public Button
+    Displays the currently active TTL line,
+    and makes it possible to select them by clicking.
+
+*/
+class PLUGIN_API TtlLineParameterEditor : public ParameterEditor,
+                                          public Button::Listener,
+                                          public SyncLineSelector::Listener
 {
 public:
-    ParameterCheckbox (bool defaultState);
+    /** Constructor */
+    TtlLineParameterEditor (Parameter* param,
+                            Parameter* syncParam = nullptr,
+                            int rowHeightPixels = 18,
+                            int rowWidthPixels = 170);
 
-    void clicked() override;
+    /** Destructor */
+    virtual ~TtlLineParameterEditor() {}
 
-    bool isEnabled;
+    /** Displays the PopupChannelSelector*/
+    void buttonClicked (Button* label) override;
 
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Responds to changes in the SyncLineSelector */
+    void selectedLineChanged (int selectedLine) override;
+
+    /** Returns the selected line */
+    int getSelectedLine() override;
+
+    /** Sets parameter's stream as primary */
+    void primaryStreamChanged() override;
+
+    /**  Returns true if this is the primary stream */
+    bool isPrimaryStream() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
 
 private:
-    void paintButton (Graphics& g, bool isMouseOver, bool isButtonDown);
-
-    ColourGradient selectedGrad;
-    ColourGradient selectedOverGrad;
-    ColourGradient neutralGrad;
-    ColourGradient neutralOverGrad;
-    ColourGradient deactivatedGrad;
+    std::unique_ptr<TextButton> textButton;
+    std::unique_ptr<SyncControlButton> syncControlButton;
+    Parameter* syncParam;
 };
 
-
-/** Used to edit continuous parameters.  */
-class PLUGIN_API ParameterSlider : public Slider
+class PLUGIN_API PathParameterEditor : public ParameterEditor,
+                                       public Button::Listener
 {
 public:
-    ParameterSlider (float minValue, float maxValue, float defaultValue, Font f);
+    /** Constructor */
+    PathParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
 
-    bool isEnabled;
+    /** Destructor */
+    virtual ~PathParameterEditor() {}
 
+    /** Displays the PopupChannelSelector*/
+    void buttonClicked (Button* label) override;
+
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
 
 private:
-    void paint (Graphics& g);//Button(Graphics& g, bool isMouseOver, bool isButtonDown);
-
-    Path makeRotaryPath (double minValue, double maxValue, double value);
-
-    Font font;
+    std::unique_ptr<TextButton> button;
 };
 
+class PLUGIN_API TimeParameterEditor : public ParameterEditor,
+                                       public Button::Listener,
+                                       public Timer
+{
+public:
+    /** Constructor */
+    TimeParameterEditor (Parameter* param, int rowHeightPixels = 18, int rowWidthPixels = 170);
 
+    /** Destructor */
+    virtual ~TimeParameterEditor() {}
 
+    /** Displays the PopupChannelSelector*/
+    void buttonClicked (Button* label) override;
 
-#endif  // __PARAMETEREDITOR_H_44537DA9__
+    /** Must ensure that editor state matches underlying parameter */
+    virtual void updateView() override;
+
+    /** Sets sub-component locations */
+    virtual void resized() override;
+
+private:
+    void timerCallback() override;
+
+    std::unique_ptr<TextButton> button;
+    std::unique_ptr<PopupTimeEditor> timeEditor;
+};
+
+#endif // __PARAMETEREDITOR_H_44537DA9__

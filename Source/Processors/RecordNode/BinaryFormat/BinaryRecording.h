@@ -1,82 +1,146 @@
+/*
+    ------------------------------------------------------------------
+
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
+
+    ------------------------------------------------------------------
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+*/
+
 #ifndef BINARYRECORDING_H
 #define BINARYRECORDING_H
 
 #include <chrono>
 #include <iomanip>
+#include <memory>
 
 #include "../../../Utils/Utils.h"
 #include "../RecordEngine.h"
-#include "SequentialBlockFile.h"
+
 #include "NpyFile.h"
+#include "SequentialBlockFile.h"
 
 class BinaryRecording : public RecordEngine
 {
 public:
-	BinaryRecording();
-	~BinaryRecording();
+    /** Constructor */
+    BinaryRecording();
 
-	String getEngineID() const override;
+    /** Destructor */
+    ~BinaryRecording();
 
-	void openFiles(File rootFolder, int experimentNumber, int recordingNumber) override;
-	void closeFiles() override;
-	void resetChannels() override;
-	void writeData(int writeChannel, int realChannel, const float* buffer, int size) override;
-	void writeSynchronizedData(int writeChannel, int realChannel, const float* dataBuffer, const double* ftsBuffer, int size) override;
-	void writeEvent(int eventIndex, const MidiMessage& event) override;
-	void addSpikeElectrode(int index, const SpikeChannel* elec) override;
-	void writeSpike(int electrodeIndex, const SpikeEvent* spike) override;
-	void writeTimestampSyncText(uint16 sourceID, uint16 sourceIdx, int64 timestamp, float, String text) override;
-	void setParameter(EngineParameter& parameter) override;
+    /** Returns the unique identifier of this RecordEngine */
+    String getEngineId() const override;
 
-	static RecordEngineManager* getEngineManager();
+    /** Launches the manager for this Record Engine, and instantiates any parameters */
+    static RecordEngineManager* getEngineManager();
+
+    /** Opens files at the start of recording */
+    void openFiles (File rootFolder, int experimentNumber, int recordingNumber);
+
+    /** Closes files at the end of recording */
+    void closeFiles();
+
+    /** Writes a block of continuous data */
+    void writeContinuousData (int writeChannel,
+                              int realChannel,
+                              const float* dataBuffer,
+                              const double* timestampBuffer,
+                              int size);
+
+    /** 
+     * Writes continuous data for all channels of a stream in a single batch operation.
+     * Uses SIMD-optimized conversion and cache-efficient interleaving.
+     */
+    void writeContinuousDataBatch (const int* writeChannels,
+                                   const int* realChannels,
+                                   const float* const* dataBuffers,
+                                   const double* timestampBuffer,
+                                   int numChannels,
+                                   int numSamples,
+                                   int fileIndex) override;
+
+    /** Writes an event to disk */
+    void writeEvent (int eventIndex, const EventPacket& packet);
+
+    /** Writes a spike to disk */
+    void writeSpike (int electrodeIndex, const Spike* spike);
+
+    /** Writes timestamp sync texts */
+    void writeTimestampSyncText (uint64 streamId, int64 sampleNumber, float sampleRate, String text);
+
+    /** Sets an engine parameter (in this case TTL word writing bool) */
+    void setParameter (EngineParameter& parameter);
 
 private:
-
     class EventRecording
     {
     public:
-        ScopedPointer<NpyFile> mainFile;
-        ScopedPointer<NpyFile> timestampFile;
-        ScopedPointer<NpyFile> metaDataFile;
-        ScopedPointer<NpyFile> channelFile;
-        ScopedPointer<NpyFile> extraFile;
+        std::unique_ptr<NpyFile> data;
+        std::unique_ptr<NpyFile> samples;
+        std::unique_ptr<NpyFile> channels;
+        std::unique_ptr<NpyFile> extraFile;
+        std::unique_ptr<NpyFile> timestamps;
     };
 
-    NpyFile* createEventMetadataFile(const MetaDataEventObject* channel, String fileName, DynamicObject* jsonObject);
-	void createChannelMetaData(const MetaDataInfoObject* channel, DynamicObject* jsonObject);
-    void writeEventMetaData(const MetaDataEvent* event, NpyFile* file);
-    void increaseEventCounts(EventRecording* rec);
+    std::unique_ptr<NpyFile> createEventMetadataFile (const MetadataEventObject* channel, String fileName, DynamicObject* jsonObject);
+    void createChannelMetadata (const MetadataObject* channel, DynamicObject* jsonObject);
+    void writeEventMetadata (const MetadataEvent* event, NpyFile* file);
+    void increaseEventCounts (EventRecording* rec);
+    
+    /** Validates that all recording files were opened successfully. 
+        Returns true if all files are valid, false otherwise. */
+    bool validateOpenFiles () const;
 
-    bool m_saveTTLWords{ true };
+    bool m_saveTTLWords { true };
 
-	HeapBlock<float> m_scaledBuffer;
-	HeapBlock<int16> m_intBuffer;
-	HeapBlock<int64> m_tsBuffer;
-	int m_bufferSize;
-	int m_ftsBufferSize;
+    HeapBlock<int16> m_intBuffer;
+    HeapBlock<int64> m_sampleNumberBuffer;
+    int m_bufferSize;
+    int m_syncTimestampBufferSize;
 
-	OwnedArray<SequentialBlockFile> m_DataFiles;
-	OwnedArray<SequentialBlockFile> m_FTSDataFiles;
-	Array<unsigned int> m_channelIndexes;
-	Array<unsigned int> m_fileIndexes;
-	OwnedArray<EventRecording> m_eventFiles;
-	OwnedArray<EventRecording> m_spikeFiles;
+    // Batch conversion buffers
+    std::vector<float> m_batchScaleFactors;
+    std::vector<int16*> m_batchIntBufferPtrs;
+    HeapBlock<int16> m_batchIntBuffer;  // Separate buffer for batch writes
+    int m_batchBufferSamples { 0 };      // Samples per channel in batch buffer
+    int m_batchBufferChannels { 0 };     // Number of channels in batch buffer
 
-	static String jsonTypeValue(BaseType type);
-	static String getProcessorString(const InfoObjectCommon* channelInfo);
-	
-	OwnedArray<NpyFile> m_dataTimestampFiles;
-	OwnedArray<NpyFile> m_dataFloatTimestampFiles;
-	ScopedPointer<FileOutputStream> m_syncTextFile;
+    Array<unsigned int> m_channelIndexes;
+    Array<unsigned int> m_fileIndexes;
 
-	Array<unsigned int> m_spikeFileIndexes;
+    OwnedArray<SequentialBlockFile> m_continuousFiles;
+    OwnedArray<EventRecording> m_eventFiles;
+    OwnedArray<EventRecording> m_spikeFiles;
+
+    static String jsonTypeValue (BaseType type);
+    static String getProcessorString (const InfoObject* channelInfo);
+
+    OwnedArray<NpyFile> m_dataTimestampFiles;
+    OwnedArray<NpyFile> m_dataSyncTimestampFiles;
+    std::unique_ptr<FileOutputStream> m_syncTextFile;
+
+    Array<unsigned int> m_spikeFileIndexes;
     Array<uint16> m_spikeChannelIndexes;
 
-	int m_recordingNum;
-	Array<int64> m_startTS;
+    int m_recordingNum;
+    int m_experimentNum;
+    Array<int64> m_samplesWritten;
 
-	const int samplesPerBlock{ 4096 };
-
-
+    const int samplesPerBlock { 8192 };  // Larger blocks reduce memory block operations
 };
 #endif

@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2020 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,6 +25,7 @@
 #define MessageCenterButton_h
 
 #include "../../JuceLibraryCode/JuceHeader.h"
+#include "../UI/LookAndFeel/CustomLookAndFeel.h"
 
 /**
 
@@ -52,23 +53,23 @@ public:
         downArrow.lineTo(20.0f, 5.0f);
 
         expanded.setPath(upArrow);
-        expanded.setFill(Colours::white.withAlpha(0.0f));
-        expanded.setStrokeFill(Colour(220,220,220));
+        expanded.setFill(Colour(0x00000000));
+        expanded.setStrokeFill(findColour(ThemeColours::defaultFill));
         expanded.setStrokeThickness(1.0f);
         
         expandedOver.setPath(upArrow);
-        expandedOver.setFill(Colours::white.withAlpha(0.0f));
-        expandedOver.setStrokeFill(Colour(230,230,230));
+        expandedOver.setFill(Colour(0x00000000));
+        expandedOver.setStrokeFill(findColour(ThemeColours::defaultFill).withAlpha(0.5f));
         expandedOver.setStrokeThickness(1.0f);
     
         collapsed.setPath(downArrow);
-        collapsed.setFill(Colours::white.withAlpha(0.0f));
-        collapsed.setStrokeFill(Colour(130,130,130));
+        collapsed.setFill(Colour(0x00000000));
+        collapsed.setStrokeFill(findColour(ThemeColours::defaultFill));
         collapsed.setStrokeThickness(1.0f);
         
         collapsedOver.setPath(downArrow);
-        collapsedOver.setFill(Colours::white.withAlpha(0.0f));
-        collapsedOver.setStrokeFill(Colour(150,150,150));
+        collapsedOver.setFill(Colour(0x00000000));
+        collapsedOver.setStrokeFill(findColour(ThemeColours::defaultFill).withAlpha(0.5f));
         collapsedOver.setStrokeThickness(1.0f);
     
         setImages(&collapsed, &collapsedOver, &collapsedOver);
@@ -88,6 +89,16 @@ public:
             setImages(&collapsed, &collapsedOver, &collapsedOver);
         }
         
+    }
+
+    void colourChanged() override
+    {
+        expanded.setStrokeFill(findColour(ThemeColours::defaultFill));
+        expandedOver.setStrokeFill(findColour(ThemeColours::defaultFill).withAlpha(0.5f));
+        collapsed.setStrokeFill(findColour(ThemeColours::defaultFill));
+        collapsedOver.setStrokeFill(findColour(ThemeColours::defaultFill).withAlpha(0.5f));
+
+        repaint();
     }
 
     DrawablePath expanded, expandedOver, collapsed, collapsedOver;

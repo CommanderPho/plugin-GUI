@@ -1,49 +1,52 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-#ifndef JUCE_OPENGLGRAPHICSCONTEXT_H_INCLUDED
-#define JUCE_OPENGLGRAPHICSCONTEXT_H_INCLUDED
+namespace juce
+{
 
+/** Creates a graphics context object that will render into the given OpenGL target. */
+std::unique_ptr<LowLevelGraphicsContext> createOpenGLGraphicsContext (OpenGLContext&, int width, int height);
 
-/** Creates a graphics context object that will render into the given OpenGL target.
-    The caller is responsible for deleting this object when no longer needed.
+/** Creates a graphics context object that will render into the given OpenGL framebuffer. */
+std::unique_ptr<LowLevelGraphicsContext> createOpenGLGraphicsContext (OpenGLContext&, OpenGLFrameBuffer&);
+
+/** Creates a graphics context object that will render into the given OpenGL framebuffer,
+    with the given size.
 */
-LowLevelGraphicsContext* createOpenGLGraphicsContext (OpenGLContext& target,
-                                                      int width, int height);
-
-/** Creates a graphics context object that will render into the given OpenGL target.
-    The caller is responsible for deleting this object when no longer needed.
-*/
-LowLevelGraphicsContext* createOpenGLGraphicsContext (OpenGLContext& context,
-                                                      OpenGLFrameBuffer& target);
-
-/** Creates a graphics context object that will render into the given OpenGL target.
-    The caller is responsible for deleting this object when no longer needed.
-*/
-LowLevelGraphicsContext* createOpenGLGraphicsContext (OpenGLContext& context,
-                                                      unsigned int frameBufferID,
-                                                      int width, int height);
+std::unique_ptr<LowLevelGraphicsContext> createOpenGLGraphicsContext (OpenGLContext&,
+                                                                      unsigned int frameBufferID,
+                                                                      int width, int height);
 
 
 //==============================================================================
@@ -52,6 +55,8 @@ LowLevelGraphicsContext* createOpenGLGraphicsContext (OpenGLContext& context,
 
     Given a GL-based rendering context, you can write a fragment shader that applies some
     kind of per-pixel effect.
+
+    @tags{OpenGL}
 */
 struct JUCE_API  OpenGLGraphicsContextCustomShader
 {
@@ -78,7 +83,7 @@ struct JUCE_API  OpenGLGraphicsContextCustomShader
     OpenGLShaderProgram* getProgram (LowLevelGraphicsContext&) const;
 
     /** Applies the shader to a rectangle within the graphics context. */
-    void fillRect (LowLevelGraphicsContext&, const Rectangle<int>& area) const;
+    void fillRect (LowLevelGraphicsContext&, Rectangle<int> area) const;
 
     /** Attempts to compile the program if necessary, and returns an error message if it fails. */
     Result checkCompilation (LowLevelGraphicsContext&);
@@ -86,11 +91,15 @@ struct JUCE_API  OpenGLGraphicsContextCustomShader
     /** Returns the code that was used to create this object. */
     const String& getFragmentShaderCode() const noexcept           { return code; }
 
+    /** Optional lambda that will be called when the shader is activated, to allow
+        user code to do setup tasks.
+    */
+    std::function<void (OpenGLShaderProgram&)> onShaderActivated;
+
 private:
     String code, hashName;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenGLGraphicsContextCustomShader)
 };
 
-
-#endif   // JUCE_OPENGLGRAPHICSCONTEXT_H_INCLUDED
+} // namespace juce

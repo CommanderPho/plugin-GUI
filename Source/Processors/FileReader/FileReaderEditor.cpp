@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2013 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -22,250 +22,121 @@
 */
 
 #include "FileReaderEditor.h"
-
 #include "FileReader.h"
+#include "ScrubberInterface.h"
 
 #include <stdio.h>
 
-FileReaderEditor::FileReaderEditor (GenericProcessor* parentNode, bool useDefaultParameterEditors = true)
-    : GenericEditor (parentNode, useDefaultParameterEditors)
-    , fileReader   (static_cast<FileReader*> (parentNode))
-    , recTotalTime              (0)
-    , m_isFileDragAndDropActive (false)
+FileReaderEditor::FileReaderEditor (GenericProcessor* parentNode)
+    : GenericEditor (parentNode), fileReader (static_cast<FileReader*> (parentNode)), recTotalTime (0), m_isFileDragAndDropActive (false), scrubInterfaceVisible (false), scrubInterfaceAvailable (false)
 {
+    desiredWidth = 250;
+
+    scrubberInterface = std::make_unique<ScrubberInterface> (fileReader);
+    scrubberInterface->setBounds (0, 0, 420, 140);
+    addChildComponent (scrubberInterface.get());
+
+    scrubDrawerButton = std::make_unique<DrawerButton> (getNameAndId() + " Scrub Drawer Button");
+    scrubDrawerButton->setBounds (4, 40, 10, 78);
+    scrubDrawerButton->setToggleState (false, dontSendNotification);
+    scrubDrawerButton->addListener (this);
+    scrubDrawerButton->setEnabled (true);
+    addAndMakeVisible (scrubDrawerButton.get());
+
+    addPathParameterEditor (Parameter::PROCESSOR_SCOPE, "selected_file", 24, 29);
+    addSelectedStreamParameterEditor (Parameter::PROCESSOR_SCOPE, "active_stream", 24, 54);
+    addTimeParameterEditor (Parameter::PROCESSOR_SCOPE, "start_time", 24, 79);
+    addTimeParameterEditor (Parameter::PROCESSOR_SCOPE, "end_time", 24, 104);
+
+    for (auto& p : { "selected_file", "active_stream", "start_time", "end_time" })
+    {
+        auto* ed = getParameterEditor (p);
+        ed->setBounds (ed->getX(), ed->getY(), desiredWidth, ed->getHeight());
+    }
+
     lastFilePath = CoreServices::getDefaultUserSaveDirectory();
-
-    fileButton = new UtilityButton ("F:", Font ("Small Text", 13, Font::plain));
-    fileButton->addListener (this);
-    fileButton->setBounds (5, 27, 20, 20);
-    addAndMakeVisible (fileButton);
-
-    fileNameLabel = new Label ("FileNameLabel", "No file selected.");
-    fileNameLabel->setBounds (30, 25, 140, 20);
-    addAndMakeVisible (fileNameLabel);
-
-    recordSelector = new ComboBox ("Recordings");
-    recordSelector->setBounds (30, 50, 120, 20);
-    recordSelector->addListener (this);
-    addAndMakeVisible (recordSelector);
-
-    currentTime = new DualTimeComponent (this, false);
-    currentTime->setBounds (5, 80, 175, 20);
-    addAndMakeVisible (currentTime);
-
-    timeLimits = new DualTimeComponent (this,true);
-    timeLimits->setBounds (5, 105, 175, 20);
-    addAndMakeVisible (timeLimits);
-
-    desiredWidth = 180;
-
-    setEnabledState (false);
 }
-
 
 FileReaderEditor::~FileReaderEditor()
 {
 }
 
-
-void FileReaderEditor::setFile (String file)
+void FileReaderEditor::buttonClicked (Button* button)
 {
-    File fileToRead (file);
-    lastFilePath = fileToRead.getParentDirectory();
-
-    if (fileReader->setFile (fileToRead.getFullPathName()))
-    {
-        fileNameLabel->setText (fileToRead.getFileName(), dontSendNotification);
-
-        setEnabledState (true);
-    }
-    else
-    {
-        clearEditor();
-    }
-
-    CoreServices::updateSignalChain (this);
-    repaint();
+    if (button == scrubDrawerButton.get())
+        showScrubInterface (! scrubInterfaceVisible);
 }
 
+void FileReaderEditor::collapsedStateChanged()
+{
+    LOGD ("Scrub interface visible: ", scrubInterfaceVisible);
+    LOGD ("Scrub interface available: ", scrubInterfaceAvailable);
+
+    if (! getCollapsedState())
+    {
+        scrubberInterface->setVisible (scrubInterfaceVisible);
+        scrubDrawerButton->setEnabled (scrubInterfaceAvailable);
+    }
+}
 
 void FileReaderEditor::paintOverChildren (Graphics& g)
 {
-    // Draw a frame around component if files are drag&dropping now
+    /* Draws a frame if a file is currently being dragged over the editor */
     if (m_isFileDragAndDropActive)
     {
         g.setColour (Colours::aqua);
         g.drawRect (getLocalBounds(), 2.f);
     }
+
+    if (scrubInterfaceVisible)
+        scrubberInterface->paintOverChildren (g);
 }
 
-
-void FileReaderEditor::buttonEvent (Button* button)
+void FileReaderEditor::enableScrubDrawer (bool enable)
 {
-    if (! acquisitionIsActive)
+    scrubInterfaceAvailable = enable;
+
+    scrubDrawerButton->setEnabled (scrubInterfaceAvailable);
+    if (! scrubInterfaceAvailable)
     {
-        if (button == fileButton)
-        {
-			StringArray extensions = fileReader->getSupportedExtensions();
-			String supportedFormats = String::empty;
-
-			int numExtensions = extensions.size();
-			for (int i = 0; i < numExtensions; ++i)
-			{
-				supportedFormats += ("*." + extensions[i]);
-				if (i < numExtensions - 1)
-					supportedFormats += ";";
-			}
-
-            FileChooser chooseFileReaderFile ("Please select the file you want to load...",
-                                              lastFilePath,
-                                              supportedFormats);
-
-            if (chooseFileReaderFile.browseForFileToOpen())
-            {
-                // Use the selected file
-                setFile (chooseFileReaderFile.getResult().getFullPathName());
-
-                // lastFilePath = fileToRead.getParentDirectory();
-
-                // thread->setFile(fileToRead.getFullPathName());
-
-                // fileNameLabel->setText(fileToRead.getFileName(),false);
-            }
-        }
+        showScrubInterface (false);
     }
 }
 
-
-bool FileReaderEditor::setPlaybackStartTime (unsigned int ms)
+ScrubberInterface* FileReaderEditor::getScrubberInterface()
 {
-    if (ms > timeLimits->getTimeMilliseconds (1))
-        return false;
-
-    fileReader->setParameter (1, ms);
-    return true;
+    return scrubberInterface.get();
 }
 
-
-bool FileReaderEditor::setPlaybackStopTime (unsigned int ms)
+void FileReaderEditor::showScrubInterface (bool show)
 {
-    if ( (ms > recTotalTime) 
-         || (ms < timeLimits->getTimeMilliseconds (0)))
-        return false;
+    if (show) scrubberInterface->update();
+    scrubberInterface->setVisible (show);
 
-    fileReader->setParameter (2, ms);
-    return true;
-}
+    int dX = scrubberInterface->getWidth();
 
+    if (scrubInterfaceVisible && ! show)
+        dX = -dX;
+    else if (! scrubInterfaceVisible && ! show)
+        return;
 
-void FileReaderEditor::setTotalTime (unsigned int ms)
-{
-    timeLimits->setTimeMilliseconds     (0, 0);
-    timeLimits->setTimeMilliseconds     (1, ms);
-    currentTime->setTimeMilliseconds    (0, 0);
-    currentTime->setTimeMilliseconds    (1, ms);
+    desiredWidth += dX;
 
-    recTotalTime = ms;
-}
+    /* Move all editor components to the right */
+    scrubDrawerButton->setBounds (
+        scrubDrawerButton->getX() + dX, scrubDrawerButton->getY(), scrubDrawerButton->getWidth(), scrubDrawerButton->getHeight());
 
-
-void FileReaderEditor::setCurrentTime (unsigned int ms)
-{
-    currentTime->setTimeMilliseconds (0, ms);
-}
-
-
-void FileReaderEditor::comboBoxChanged (ComboBox* combo)
-{
-    fileReader->setParameter (0, combo->getSelectedId() - 1);
-    CoreServices::updateSignalChain (this);
-}
-
-
-void FileReaderEditor::populateRecordings (FileSource* source)
-{
-    recordSelector->clear (dontSendNotification);
-
-    const int numRecords = source->getNumRecords();
-    for (int i = 0; i < numRecords; ++i)
+    for (auto& p : { "selected_file", "active_stream", "start_time", "end_time" })
     {
-        //sendActionMessage("Got file " + source->getRecordName(i));
-        recordSelector->addItem (source->getRecordName (i), i + 1);
+        auto* ed = getParameterEditor (p);
+        ed->setBounds (ed->getX() + dX, ed->getY(), ed->getWidth(), ed->getHeight());
     }
 
-    recordSelector->setSelectedId (1, dontSendNotification);
+    CoreServices::highlightEditor (this);
+    deselect();
+
+    scrubInterfaceVisible = show;
 }
-
-
-void FileReaderEditor::clearEditor()
-{
-    fileNameLabel->setText ("No file selected.", dontSendNotification);
-    recordSelector->clear (dontSendNotification);
-
-    timeLimits->setTimeMilliseconds     (0, 0);
-    timeLimits->setTimeMilliseconds     (1, 0);
-    currentTime->setTimeMilliseconds    (0, 0);
-    currentTime->setTimeMilliseconds    (1, 0);
-
-    setEnabledState (false);
-}
-
-
-void FileReaderEditor::startAcquisition()
-{
-    recordSelector->setEnabled (false);
-    timeLimits->setEnable (false);
-}
-
-
-void FileReaderEditor::stopAcquisition()
-{
-    recordSelector->setEnabled (true);
-    timeLimits->setEnable (true);
-}
-
-
-void FileReaderEditor::saveCustomParameters (XmlElement* xml)
-{
-    xml->setAttribute ("Type", "FileReader");
-
-    XmlElement* childNode = xml->createNewChildElement ("FILENAME");
-    childNode->setAttribute ("path", fileReader->getFile());
-    childNode->setAttribute ("recording", recordSelector->getSelectedId());
-
-    childNode = xml->createNewChildElement ("TIME_LIMITS");
-    childNode->setAttribute ("start_time",  (double)timeLimits->getTimeMilliseconds (0));
-    childNode->setAttribute ("stop_time",   (double)timeLimits->getTimeMilliseconds (1));
-}
-
-
-void FileReaderEditor::loadCustomParameters (XmlElement* xml)
-{
-    forEachXmlChildElement (*xml, element)
-    {
-        if (element->hasTagName ("FILENAME"))
-        {
-            String filepath = element->getStringAttribute ("path");
-            setFile (filepath);
-
-            int recording = element->getIntAttribute ("recording");
-            recordSelector->setSelectedId (recording,sendNotificationSync);
-        }
-        else if (element->hasTagName ("TIME_LIMITS"))
-        {
-            unsigned int time = 0;
-
-            time = (unsigned int)element->getDoubleAttribute ("start_time");
-            setPlaybackStartTime (time);
-            timeLimits->setTimeMilliseconds (0, time);
-
-            time = (unsigned int)element->getDoubleAttribute ("stop_time");
-            setPlaybackStopTime (time);
-            timeLimits->setTimeMilliseconds (1, time);
-        }
-    }
-}
-
 
 bool FileReaderEditor::isInterestedInFileDrag (const StringArray& files)
 {
@@ -280,14 +151,12 @@ bool FileReaderEditor::isInterestedInFileDrag (const StringArray& files)
     return false;
 }
 
-
 void FileReaderEditor::fileDragExit (const StringArray& files)
 {
     m_isFileDragAndDropActive = false;
 
     repaint();
 }
-
 
 void FileReaderEditor::fileDragEnter (const StringArray& files, int x, int y)
 {
@@ -296,152 +165,10 @@ void FileReaderEditor::fileDragEnter (const StringArray& files, int x, int y)
     repaint();
 }
 
-
 void FileReaderEditor::filesDropped (const StringArray& files, int x, int y)
 {
-    setFile (files[0]);
+    fileReader->getParameter ("selected_file")->setNextValue (files[0]);
 
     m_isFileDragAndDropActive = false;
     repaint();
-}
-
-
-// DualTimeComponent
-// ================================================================================
-DualTimeComponent::DualTimeComponent (FileReaderEditor* e, bool editable)
-    : editor      (e)
-    , isEditable  (editable)
-{
-    Label* l;
-    l = new Label ("Time1");
-    l->setBounds (0, 0, 75, 20);
-    l->setEditable (isEditable);
-    l->setFont (Font("Small Text", 10, Font::plain));
-    if (isEditable)
-    {
-        l->addListener (this);
-        l->setColour (Label::backgroundColourId, Colours::lightgrey);
-        l->setColour (Label::outlineColourId,    Colours::black);
-    }
-
-    addAndMakeVisible (l);
-    timeLabel[0] = l;
-
-    l = new Label ("Time2");
-    l->setBounds (85, 0, 75, 20);
-    l->setEditable (isEditable);
-    l->setFont (Font("Small Text", 10, Font::plain));
-    if (isEditable)
-    {
-        l->addListener (this);
-        l->setColour (Label::backgroundColourId,    Colours::lightgrey);
-        l->setColour (Label::outlineColourId,       Colours::black);
-    }
-
-    addAndMakeVisible(l);
-    timeLabel[1] = l;
-
-    setTimeMilliseconds (0, 0);
-    setTimeMilliseconds (1, 0);
-}
-
-
-DualTimeComponent::~DualTimeComponent()
-{
-}
-
-
-void DualTimeComponent::paint (Graphics& g)
-{
-    String sep;
-    if (isEditable)
-        sep = "-";
-    else
-        sep = "/";
-    g.setFont (Font("Small Text", 10, Font::plain));
-    g.setColour (Colours::darkgrey);
-    g.drawText (sep, 78, 0, 5, 20, Justification::centred, false);
-}
-
-
-void DualTimeComponent::setTimeMilliseconds (unsigned int index, unsigned int time)
-{
-    if (index > 1)
-        return;
-
-    msTime[index] = time;
-
-    int msFrac      = 0;
-    int secFrac     = 0;
-    int minFrac     = 0;
-    int hourFrac    = 0;
-
-    msFrac = time % 1000;
-    time /= 1000;
-    secFrac = time % 60;
-    time /= 60;
-    minFrac = time % 60;
-    time /= 60;
-    hourFrac = time;
-
-    labelText[index] = String (hourFrac).paddedLeft ('0', 2)
-                        + ":" + String (minFrac).paddedLeft ('0', 2)
-                        + ":" + String (secFrac).paddedLeft ('0', 2)
-                        + "." + String (msFrac).paddedLeft  ('0', 3);
-
-    if (editor->acquisitionIsActive)
-    {
-        triggerAsyncUpdate();
-    }
-    else
-    {
-        timeLabel[index]->setText (labelText[index], dontSendNotification);
-    }
-}
-
-
-void DualTimeComponent::handleAsyncUpdate()
-{
-    timeLabel[0]->setText (labelText[0], dontSendNotification);
-}
-
-
-unsigned int DualTimeComponent::getTimeMilliseconds (unsigned int index) const
-{
-    if (index > 1)
-        return 0;
-
-    return msTime[index];
-}
-
-
-void DualTimeComponent::setEnable (bool enable)
-{
-    timeLabel[0]->setEnabled (enable);
-    timeLabel[1]->setEnabled (enable);
-}
-
-
-void DualTimeComponent::labelTextChanged (Label* label)
-{
-    const int index = (label == timeLabel[0]) ? 0 : 1;
-
-    StringArray elements;
-    elements.addTokens (label->getText(), ":.", String::empty);
-
-    unsigned int time = elements[0].getIntValue();
-    time = 60   * time + elements[1].getIntValue();
-    time = 60   * time + elements[2].getIntValue();
-    time = 1000 * time + elements[3].getIntValue();
-
-    bool res = false;
-    if (index == 0)
-        res = editor->setPlaybackStartTime (time);
-    else
-        res = editor->setPlaybackStopTime (time);
-
-    if (res)
-        setTimeMilliseconds (index,time);
-    else
-        setTimeMilliseconds (index, getTimeMilliseconds (index));
 }

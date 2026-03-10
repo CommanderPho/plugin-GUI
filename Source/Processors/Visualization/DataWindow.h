@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -37,19 +37,26 @@
 class DataWindow : public DocumentWindow
 {
 public:
-    DataWindow(Button* button, String name);
+    /** Constructor 
+     * @param controlButton The button that opens the window. Can be nullptr.
+     * @param name The name of the window
+     */
+    DataWindow (Button* controlButton, String name);
+
+    /** Destructor */
     ~DataWindow();
-    
+
+    /** Called when window close button is pressed. */
     void closeButtonPressed();
-    
+
     class Listener
     {
     public:
         /** Destructor. */
-        virtual ~Listener()  {}
+        virtual ~Listener() {}
 
         /** Called when the window is closed. */
-        virtual void windowClosed () = 0;
+        virtual void windowClosed(const String& name) = 0;
     };
 
     /**
@@ -65,11 +72,10 @@ public:
     void removeListener (Listener* listener);
 
 private:
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DataWindow);
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DataWindow);
 
     Button* controlButton;
     ListenerList<Listener> closeWindowListeners;
 };
 
-
-#endif  // __DATAWINDOW_H_FDDAB8D0__
+#endif // __DATAWINDOW_H_FDDAB8D0__

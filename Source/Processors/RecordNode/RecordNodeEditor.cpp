@@ -1,754 +1,764 @@
 /*
-------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-This file is part of the Open Ephys GUI
-Copyright (C) 2014 Open Ephys
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
 
-------------------------------------------------------------------
+    ------------------------------------------------------------------
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
 
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
 
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
-#include <stdio.h>
 #include "RecordNodeEditor.h"
-#include "RecordNode.h"
-
 #include "../../CoreServices.h"
+#include "RecordNode.h"
+#include <stdio.h>
 
-RecordNodeEditor::RecordNodeEditor(RecordNode* parentNode, bool useDefaultParameterEditors = true)
-	: GenericEditor(parentNode, useDefaultParameterEditors),
-	numSubprocessors(0), subprocessorsVisible(false)
+SyncMonitor::SyncMonitor()
 {
-
-	recordNode = parentNode;
-
-	fifoDrawerButton = new FifoDrawerButton("FifoDrawer");
-	fifoDrawerButton->setBounds(4, 40, 10, 78);
-	fifoDrawerButton->addListener(this);
-	addAndMakeVisible(fifoDrawerButton);
-
-	masterLabel = new Label("masterLabel", "Avail:");
-	masterLabel->setBounds(7, 21, 40, 20);
-	masterLabel->setFont(Font("Small Text", 8.0f, Font::plain));
-	//addAndMakeVisible(masterLabel);
-
-	masterMonitor = new FifoMonitor(recordNode, -1, -1);
-	masterMonitor->setBounds(18, 33, 15, 92);
-	addAndMakeVisible(masterMonitor);
-
-	masterRecord = new RecordToggleButton(recordNode, "MasterRecord");
-	masterRecord->setBounds(18, 110, 15, 15);
-	masterRecord->addListener(this);
-	//addAndMakeVisible(masterRecord);
-
-	/*
-	engineSelectLabel = new Label("engineSelect", "ENGINE");
-	engineSelectLabel->setBounds(36, 33, 80, 20);
-	engineSelectLabel->setFont(Font("Small Text", 9.0f, Font::plain));
-	addAndMakeVisible(engineSelectLabel);
-	*/
-
-	dataPathLabel = new Label(CoreServices::getRecordingDirectory().getFullPathName());
-	dataPathLabel->setText(CoreServices::getRecordingDirectory().getFullPathName(), juce::NotificationType::dontSendNotification);
-	dataPathLabel->setTooltip(dataPathLabel->getText());
-	dataPathLabel->setBounds(42,35,72,20);
-	dataPathLabel->setColour(Label::backgroundColourId, Colours::grey);
-	dataPathLabel->setColour(Label::backgroundWhenEditingColourId, Colours::white);
-	dataPathLabel->setJustificationType(Justification::centredLeft);
-	dataPathLabel->addListener(this);
-	addAndMakeVisible(dataPathLabel);
-
-	dataPathButton = new UtilityButton("...", Font(12));
-	dataPathButton->setBounds(117, 35, 18, 20);
-	dataPathButton->addListener(this);
-	addAndMakeVisible(dataPathButton);
-
-	engineSelectCombo = new ComboBox("engineSelectCombo");
-	engineSelectCombo->setBounds(42, 66, 93, 20);
-
-	std::vector<RecordEngineManager*> engines = recordNode->getAvailableRecordEngines();
-	for (int i = 0; i < engines.size(); i++)
-	{
-		engineSelectCombo->addItem(engines[i]->getName(), i + 1);
-	}
-	engineSelectCombo->setSelectedId(CoreServices::getSelectedRecordEngineIdx());
-	engineSelectCombo->addListener(this);
-	addAndMakeVisible(engineSelectCombo);
-
-	recordEventsLabel = new Label("recordEvents", "RECORD EVENTS");
-	recordEventsLabel->setBounds(40, 91, 80, 20);
-	recordEventsLabel->setFont(Font("Small Text", 10.0f, Font::plain));
-	addAndMakeVisible(recordEventsLabel);
-
-	eventRecord = new RecordToggleButton(recordNode, "EventRecord");
-	eventRecord->setBounds(120, 93, 15, 15);
-	eventRecord->addListener(this);
-	eventRecord->setToggleState(1, sendNotification); //enable event recortding by default
-	addAndMakeVisible(eventRecord);
-
-	recordSpikesLabel = new Label("recordSpikes", "RECORD SPIKES");
-	recordSpikesLabel->setBounds(40, 108, 76, 20);
-	recordSpikesLabel->setFont(Font("Small Text", 10.0f, Font::plain));
-	addAndMakeVisible(recordSpikesLabel);
-
-	spikeRecord = new RecordToggleButton(recordNode, "SpikeRecord");
-	spikeRecord->setBounds(120, 110, 15, 15);
-	spikeRecord->addListener(this);
-	spikeRecord->setToggleState(1, sendNotification); //enable spike recording by default
-	addAndMakeVisible(spikeRecord);
-	
-	/*
-	writeSpeedLabel = new Label("writeSpeedLabel", "WRITE SPEED");
-	writeSpeedLabel->setBounds(40, 102, 76, 20);
-	writeSpeedLabel->setFont(Font("Small Text", 10.0f, Font::plain));
-	addAndMakeVisible(writeSpeedLabel);
-	*/
-
-	desiredWidth = 150;
-
-	startTimer(500);
-
+    setInterceptsMouseClicks (false, false);
 }
 
-RecordNodeEditor::~RecordNodeEditor() {}
-
-void RecordNodeEditor::saveCustomParameters(XmlElement* xml) 
-{  
-	
-	xml->setAttribute ("Type", "RecordNode");
-
-    XmlElement* xmlNode = xml->createNewChildElement ("SETTINGS");
-    xmlNode->setAttribute ("path", dataPathLabel->getText());
-	//TODO: This should be the actual engine name instead of index in case engines added/removed between launches
-    xmlNode->setAttribute ("engine", engineSelectCombo->getSelectedId());
-	xmlNode->setAttribute ("recordEvents", eventRecord->getToggleState());
-	xmlNode->setAttribute ("recordSpikes", spikeRecord->getToggleState());
-
-	//Save channel states:
-	for (auto srcID : extract_keys(recordNode->dataChannelStates))
-	{
-
-		for (auto subIdx : extract_keys(recordNode->dataChannelStates[srcID]))
-		{
-
-			if (recordNode->dataChannelStates[srcID][subIdx].size() > 0)
-			{
-				XmlElement* subProcNode = xmlNode->createNewChildElement("SUBPROCESSOR");
-
-				subProcNode->setAttribute("src_id", srcID);
-				subProcNode->setAttribute("sub_idx", subIdx);
-				subProcNode->setAttribute("isMaster", recordNode->synchronizer->masterProcessor == srcID && recordNode->synchronizer->masterSubprocessor == subIdx);
-				subProcNode->setAttribute("syncChannel", recordNode->syncChannelMap[srcID][subIdx]);
-
-				XmlElement* recStateNode = subProcNode->createNewChildElement("RECORDSTATE");
-
-				for (int ch = 0; ch < recordNode->dataChannelStates[srcID][subIdx].size(); ch++)
-				{
-					recStateNode->setAttribute(String("CH")+String(ch), recordNode->dataChannelStates[srcID][subIdx][ch]);
-				}
-
-			}
-
-		}
-
-	}
-	
+SyncMonitor::~SyncMonitor()
+{
 }
 
-void RecordNodeEditor::loadCustomParameters(XmlElement* xml) 
+void SyncMonitor::setSyncMetric (bool isSynchronized_, float syncMetric_)
 {
-
-	forEachXmlChildElement(*xml, xmlNode)
-	{
-		if (xmlNode->hasTagName("SETTINGS"))
-		{
-			
-			//Get saved record path
-		    dataPathLabel->setText(xmlNode->getStringAttribute("path"), juce::NotificationType::sendNotification);
-			engineSelectCombo->setSelectedId(xmlNode->getStringAttribute("engine").getIntValue());
-			eventRecord->setToggleState((bool)(xmlNode->getStringAttribute("recordEvents").getIntValue()), juce::NotificationType::sendNotification);
-			spikeRecord->setToggleState((bool)(xmlNode->getStringAttribute("recordSpikes").getIntValue()), juce::NotificationType::sendNotification);
-
-			//std::cout << "Loading RecordNode settings" << std::endl;
-
-			forEachXmlChildElement(*xmlNode, subNode)
-			{
-				if (subNode->hasTagName("SUBPROCESSOR"))
-				{
-
-					int srcID = subNode->getIntAttribute("src_id");
-					int subIdx = subNode->getIntAttribute("sub_idx");
-
-					if (recordNode->dataChannelStates[srcID][subIdx].size())
-					{
-
-						if (subNode->getBoolAttribute("isMaster"))
-						{
-							recordNode->setMasterSubprocessor(srcID, subIdx);
-						}
-						recordNode->setSyncChannel(srcID, subIdx, subNode->getIntAttribute("syncChannel"));
-
-						XmlElement* recordStates = subNode->getChildByName("RECORDSTATE");
-
-						for (int ch = 0; ch < recordNode->dataChannelStates[srcID][subIdx].size(); ch++)
-						{
-							//std::cout << "Setting channel " << ch << " : " << srcID << " : " << subIdx << " to " << recordStates->getIntAttribute("CH" + String(ch)) << std::endl;
-							recordNode->dataChannelStates[srcID][subIdx][ch] = recordStates->getIntAttribute("CH" + String(ch));
-						}
-
-					}
-
-				}
-			}
-
-		}
-	} 
-
+    isSynchronized = isSynchronized_;
+    metric = syncMetric_;
 }
 
-int RecordNodeEditor::getSelectedEngineIdx()
+void SyncMonitor::setEnabled (bool state)
 {
-	return engineSelectCombo->getSelectedId()-1;
+    isEnabled = state;
+
+    repaint();
+}
+
+void LastSyncEventMonitor::paint (Graphics& g)
+{
+    g.setFont (FontOptions ("Fira Sans", "SemiBold", 12));
+
+    if (isSynchronized && metric != -1.0)
+    {
+        if (metric <= 60)
+        {
+            g.setColour (Colours::green);
+            g.drawText ("<1 min", 0, 0, 55, 20, Justification::centred);
+        }
+
+        else if (metric > 60 && metric < 60 * 5)
+        {
+            g.setColour (Colours::orange);
+            g.drawText (">1 min", 0, 0, 55, 20, Justification::centred);
+        }
+
+        else
+        {
+            g.setColour (Colours::red);
+            g.drawText (">5 min", 0, 0, 55, 20, Justification::centred);
+        }
+    }
+    else
+    {
+        g.setColour (findColour (ThemeColours::defaultText).withAlpha (0.5f));
+        g.drawText ("--", 0, 0, 55, 20, Justification::centred);
+    }
+}
+
+void SyncStartTimeMonitor::paint (Graphics& g)
+{
+    g.setFont (FontOptions ("Fira Sans", "SemiBold", 12));
+
+    if (isSynchronized)
+    {
+        g.setColour (findColour (ThemeColours::defaultText));
+        g.drawText (String (metric, 2) + " ms", 0, 0, 50, 20, Justification::centred);
+    }
+
+    else
+    {
+        g.setColour (findColour (ThemeColours::defaultText).withAlpha (0.5f));
+        g.drawText ("--", 0, 0, 50, 20, Justification::centred);
+    }
+}
+
+void SyncAccuracyMonitor::paint (Graphics& g)
+{
+    g.setFont (FontOptions ("Fira Sans", "SemiBold", 12));
+
+    if (isSynchronized)
+    {
+        g.setColour (findColour (ThemeColours::defaultText));
+        g.drawText (String (std::abs (metric), 3) + " ms", 0, 0, 55, 20, Justification::centred);
+    }
+
+    else
+    {
+        g.setColour (findColour (ThemeColours::defaultText).withAlpha (0.5f));
+        g.drawText ("--", 0, 0, 55, 20, Justification::centred);
+    }
+}
+
+StreamMonitor::StreamMonitor (RecordNode* rn, uint64 id)
+    : LevelMonitor (rn),
+      streamId (id)
+{
+    selectedChannels = 0;
+    totalChannels = rn->getDataStream (streamId)->getChannelCount();
+
+    startTimerHz (5);
+}
+
+StreamMonitor::~StreamMonitor() {}
+
+void StreamMonitor::timerCallback()
+{
+    if (((RecordNode*) processor)->recordThread->isThreadRunning())
+    {
+        float fifoUsage = ((RecordNode*) processor)->fifoUsage[streamId];
+
+        // Scale the fill percentage to reduce noise from expected low values:
+        // - Values <= 5% are displayed as 0%
+        // - Values between 5% and 10% are scaled to 0-10%
+        // - Values above 10% are displayed linearly
+        float scaledUsage;
+        if (fifoUsage <= 0.05f)
+            scaledUsage = 0.0f;
+        else if (fifoUsage <= 0.10f)
+            scaledUsage = (fifoUsage - 0.05f) * 2.0f;  // Maps 0.05-0.10 to 0.0-0.10
+        else
+            scaledUsage = fifoUsage;
+
+        setFillPercentage (scaledUsage);
+    }
+    else
+        setFillPercentage (0.0);
+}
+
+void StreamMonitor::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
+{
+    // Draw the monitor
+    LevelMonitor::paintButton (g, isMouseOver, isButtonDown);
+
+    // Draw the channel count text
+    auto textArea = getLocalBounds().reduced (2);
+
+    auto t = AffineTransform::rotation (-MathConstants<float>::halfPi,
+                                        textArea.toFloat().getCentreX(),
+                                        textArea.toFloat().getCentreY());
+
+    auto newTextArea = textArea.toFloat().transformedBy (t);
+
+    g.addTransform (t);
+
+    if (selectedChannels == 0)
+        g.setColour (findColour (ThemeColours::defaultText).withAlpha (0.5f));
+    else
+        g.setColour (findColour (ThemeColours::defaultText));
+
+    g.setFont (FontOptions ("Inter", "Regular", 12.0f));
+    g.drawText (String (selectedChannels) + "/" + String (totalChannels), newTextArea, Justification::centred);
+}
+
+void StreamMonitor::updateChannelCount (int selected)
+{
+    selectedChannels = selected;
+    repaint();
+}
+
+DiskMonitor::DiskMonitor (RecordNode* rn)
+    : LevelMonitor (rn),
+      lastFreeSpace (0.0),
+      recordingTimeLeftInSeconds (0),
+      dataRate (0.0)
+{
+    rn->getDiskSpaceChecker()->addListener (this);
+    startTimerHz (1);
+}
+
+DiskMonitor::~DiskMonitor()
+{
+    if (((RecordNode*) processor)->getDiskSpaceChecker() != nullptr)
+        ((RecordNode*) processor)->getDiskSpaceChecker()->removeListener (this);
+}
+
+void DiskMonitor::update (float dataRate, int64 bytesFree, float timeLeft)
+{
+    if (((RecordNode*) processor)->recordThread->isThreadRunning())
+    {
+        String msg = String (bytesFree / pow (2, 30)) + " GB available\n";
+        msg += String (int (timeLeft / 60.0f)) + " minutes remaining\n";
+        msg += "Data rate: " + String (dataRate * 1000 / pow (2, 20), 2) + " MB/s";
+        setTooltip (msg);
+    }
+    else
+    {
+        setTooltip (String (bytesFree / pow (2, 30)) + " GB available");
+    }
+}
+
+void DiskMonitor::updateDiskSpace (float percentage)
+{
+    setFillPercentage (1.0f - percentage);
+}
+
+void DiskMonitor::directoryInvalid (bool recordingStopped)
+{
+    setFillPercentage (1.0);
+    setTooltip ("Invalid directory");
+
+    if (recordingStopped)
+    {
+        String msg = "Record Node (" + String (processor->getNodeId()) + ") - The selected recording path doesn't exist anymore.";
+        msg += "\n\nPlease select a valid directory and restart the recording.";
+        AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon, "Recording Stopped", msg);
+    }
+}
+
+void DiskMonitor::lowDiskSpace()
+{
+    String msg = "Recording stopped. Less than 5 minutes of disk space remaining.";
+    AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon, "WARNING", msg);
+}
+
+void DiskMonitor::timerCallback()
+{
+    repaint();
+}
+
+RecordChannelsParameterEditor::RecordChannelsParameterEditor (RecordNode* rn, Parameter* param, int rowHeightPixels, int rowWidthPixels)
+    : ParameterEditor (param),
+      recordNode (rn)
+{
+    int numChannels = int (((MaskChannelsParameter*) param)->getChannelStates().size());
+    int selected = 0;
+    for (auto chan : ((MaskChannelsParameter*) param)->getChannelStates())
+        if (chan)
+            selected++;
+
+    uint64 streamId = ((DataStream*) param->getOwner())->getStreamId();
+    String streamName = ((DataStream*) param->getOwner())->getName();
+    String sourceNodeId = String (((DataStream*) param->getOwner())->getSourceNodeId());
+
+    monitor = std::make_unique<StreamMonitor> (recordNode, streamId);
+    monitor->setTooltip (sourceNodeId + " | " + streamName);
+    monitor->setComponentID (sourceNodeId + " | " + streamName);
+    monitor->addListener (this);
+    monitor->setBounds (0, 0, 15, 73);
+    addAndMakeVisible (monitor.get());
+
+    setBounds (0, 0, 15, 73);
+
+    editor = monitor.get();
+
+    updateView();
+};
+
+void RecordChannelsParameterEditor::channelStateChanged (Array<int> newChannels)
+{
+    Array<var> newArray;
+
+    for (int i = 0; i < newChannels.size(); i++)
+        newArray.add (newChannels[i]);
+
+    param->setNextValue (newArray);
+
+    updateView();
+}
+
+int RecordChannelsParameterEditor::getChannelCount()
+{
+    return ((MaskChannelsParameter*) param)->getChannelCount();
+}
+
+Array<int> RecordChannelsParameterEditor::getSelectedChannels()
+{
+    MaskChannelsParameter* p = (MaskChannelsParameter*) param;
+    std::vector<bool> channelStates = p->getChannelStates();
+
+    Array<int> selectedChannels;
+
+    for (int i = 0; i < channelStates.size(); i++)
+        if (channelStates[i])
+            selectedChannels.add (i);
+
+    return selectedChannels;
+}
+
+void RecordChannelsParameterEditor::buttonClicked (Button* label)
+{
+    if (param == nullptr)
+        return;
+
+    MaskChannelsParameter* p = (MaskChannelsParameter*) param;
+
+    Array<String> channelNames;
+    String popupTitle;
+
+    if (p->getOwner()->getType() == ParameterOwner::DATASTREAM)
+    {
+        DataStream* stream = (DataStream*) p->getOwner();
+        popupTitle = String (stream->getSourceNodeId()) + " " + stream->getSourceNodeName() + " - " + stream->getName();
+
+        for (auto channel : stream->getContinuousChannels())
+            channelNames.add (channel->getName());
+    }
+
+    std::vector<bool> channelStates = p->getChannelStates();
+
+    auto* channelSelector = new PopupChannelSelector (label, this, channelStates, channelNames, popupTitle);
+
+    channelSelector->setChannelButtonColour (param->getColour());
+
+    CoreServices::getPopupManager()->showPopup (std::unique_ptr<PopupComponent> (channelSelector), monitor.get());
+}
+
+void RecordChannelsParameterEditor::updateView()
+{
+    /* Update channel count in StreamMonitor */
+
+    if (param != nullptr)
+    {
+        monitor->updateChannelCount (param->currentValue.getArray()->size());
+    }
+}
+
+void RecordChannelsParameterEditor::resized()
+{
+    updateBounds();
+}
+
+RecordToggleButton::RecordToggleButton (const String& name) : CustomToggleButton() {}
+
+RecordToggleButton::~RecordToggleButton() {}
+
+void RecordToggleButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
+{
+    float alpha = 1.0f;
+
+    if (! isEnabled())
+    {
+        alpha = 0.5f;
+    }
+
+    g.setColour (Colour (0, 0, 0).withAlpha (alpha));
+    g.fillRoundedRectangle (0, 0, getWidth(), getHeight(), 4);
+
+    if (! getToggleState())
+    {
+        g.setColour (findColour (ThemeColours::widgetBackground).withAlpha (alpha));
+    }
+    else
+    {
+        g.setColour (Colour (255, 0, 0).withAlpha (alpha));
+    }
+
+    g.fillRoundedRectangle (1, 1, getWidth() - 2, getHeight() - 2, 3);
+
+    g.setColour (Colour (0, 0, 0).withAlpha (alpha));
+    g.fillEllipse (0.35 * getWidth(), 0.35 * getHeight(), 0.3 * getWidth(), 0.3 * getHeight());
+}
+
+RecordToggleParameterEditor::RecordToggleParameterEditor (Parameter* param) : ParameterEditor (param)
+{
+    label = std::make_unique<Label> ("Parameter name", param->getDisplayName());
+    label->setFont (FontOptions ("Inter", "Regular", 13.0f));
+    addAndMakeVisible (label.get());
+
+    toggleButton = std::make_unique<RecordToggleButton> (param->getDisplayName()); //param->getDisplayName());
+    toggleButton->setClickingTogglesState (true);
+    toggleButton->setTooltip ("Toggle recording state on/off");
+    toggleButton->addListener (this);
+    toggleButton->setToggleState (true, dontSendNotification);
+    toggleButton->setBounds (50, 0, 15, 15);
+    addAndMakeVisible (toggleButton.get());
+
+    label->setBounds (0, 0, 100, 15);
+    toggleButton->setBounds (95, 0, 15, 15);
+
+    setBounds (0, 0, 150, 20);
+
+    editor = toggleButton.get();
+}
+
+void RecordToggleParameterEditor::buttonClicked (Button*)
+{
+    param->setNextValue (toggleButton->getToggleState());
+}
+
+void RecordToggleParameterEditor::updateView()
+{
+    if (param != nullptr)
+        toggleButton->setToggleState (param->getValue(), dontSendNotification);
+}
+
+void RecordToggleParameterEditor::resized()
+{
+}
+
+void ClearButton::paintButton (Graphics& g, bool isMouseOverButton, bool isButtonDown)
+{
+    g.fillAll (findColour (ThemeColours::widgetBackground).contrasting (0.05f));
+
+    int xoffset = (getWidth() - 14) / 2;
+    int yoffset = (getHeight() - 14) / 2;
+
+    if (isMouseOverButton)
+    {
+        g.setColour (findColour (ThemeColours::defaultFill).withAlpha (0.5f));
+        g.fillRoundedRectangle (xoffset, yoffset, 14, 14, 4.0f);
+    }
+
+    g.setColour (findColour (ThemeColours::defaultText));
+
+    Path path;
+    path.addLineSegment (Line<float> (2, 2, 8, 8), 0.0f);
+    path.addLineSegment (Line<float> (2, 8, 8, 2), 0.0f);
+
+    path.applyTransform (AffineTransform::translation (xoffset + 2, yoffset + 2));
+
+    g.strokePath (path, PathStrokeType (1.0f));
+}
+
+RecordPathParameterEditor::RecordPathParameterEditor (Parameter* param, int rowHeightPixels, int rowWidthPixels) : ParameterEditor (param)
+{
+    jassert (param->getType() == Parameter::PATH_PARAM);
+
+    setBounds (0, 0, rowWidthPixels, rowHeightPixels);
+
+    button = std::make_unique<TextButton> ("Browse");
+    button->setName (param->getKey());
+    button->addListener (this);
+    button->setClickingTogglesState (false);
+    button->setTooltip (param->getValueAsString());
+    button->addMouseListener (this, true);
+    addAndMakeVisible (button.get());
+
+    label = std::make_unique<Label> ("Parameter name", param->getDisplayName()); // == "" ? param->getName().replace("_", " ") : param->getDisplayName());
+    Font labelFont = FontOptions ("Inter", "Regular", int (0.75 * rowHeightPixels));
+    label->setFont (labelFont);
+    label->setJustificationType (Justification::left);
+    addAndMakeVisible (label.get());
+
+    clearButton = std::make_unique<ClearButton>();
+    clearButton->addListener (this);
+    clearButton->addMouseListener (this, true);
+    clearButton->setTooltip ("Set to default");
+    addChildComponent (clearButton.get());
+
+    int width = rowWidthPixels;
+
+    label->setBounds (width / 2 + 4, 0, width / 2, rowHeightPixels);
+    button->setBounds (0, 0, width / 2, rowHeightPixels);
+    clearButton->setBounds ((width) / 2 - rowHeightPixels - 1, 1, rowHeightPixels - 2, rowHeightPixels - 2);
+
+    editor = (Component*) button.get();
+}
+
+void RecordPathParameterEditor::buttonClicked (Button* button_)
+{
+    if (button_ == button.get())
+    {
+        bool isDirectory = ((PathParameter*) param)->getIsDirectory();
+        String dialogBoxTitle;
+        String validFilePatterns;
+
+        if (param->getDescription().isEmpty())
+            dialogBoxTitle = "Select a " + String (isDirectory ? "directory" : "file");
+        else
+            dialogBoxTitle = param->getDescription();
+
+        if (! isDirectory)
+            validFilePatterns = "*." + ((PathParameter*) param)->getValidFilePatterns().joinIntoString (";*.");
+
+        FileChooser chooser (dialogBoxTitle, File(), validFilePatterns);
+
+        bool success = isDirectory ? chooser.browseForDirectory() : chooser.browseForFileToOpen();
+        if (success)
+        {
+            File file = chooser.getResult();
+            param->setNextValue (file.getFullPathName());
+            updateView();
+        }
+    }
+    else if (button_ == clearButton.get())
+    {
+        param->setNextValue ("None");
+        clearButton->setVisible (false);
+        updateView();
+    }
+}
+
+void RecordPathParameterEditor::updateView()
+{
+    if (param == nullptr)
+        button->setEnabled (false);
+    else
+        button->setEnabled (true);
+
+    if (param)
+    {
+        String value = param->getValueAsString();
+        button->setButtonText (value);
+        if (! ((PathParameter*) param)->isValid())
+        {
+            button->setColour (TextButton::textColourOnId, Colours::red);
+            button->setColour (TextButton::textColourOffId, Colours::red);
+        }
+        else
+        {
+            // Remove the red colour if it was previously set
+            button->removeColour (TextButton::textColourOnId);
+            button->removeColour (TextButton::textColourOffId);
+        }
+        //Alternatively:
+        //button->setButtonText(File(param->getValueAsString()).getFileName());
+        if (value == "None")
+        {
+            button->setButtonText ("default");
+            button->setTooltip ("Override default path");
+        }
+        else
+        {
+            button->setTooltip (value);
+        }
+    }
+}
+
+void RecordPathParameterEditor::resized()
+{
+    updateBounds();
+
+    if (button != nullptr)
+    {
+        clearButton->setBounds (button->getRight() - button->getHeight(),
+                                button->getY() + 1,
+                                button->getHeight() - 2,
+                                button->getHeight() - 2);
+    }
+}
+
+void RecordPathParameterEditor::mouseEnter (const MouseEvent& event)
+{
+    if (param->getValueAsString() != "None" && button->isEnabled())
+    {
+        clearButton->setVisible (true);
+    }
+}
+
+void RecordPathParameterEditor::mouseExit (const MouseEvent& event)
+{
+    clearButton->setVisible (false);
+}
+
+RecordNodeEditor::RecordNodeEditor (RecordNode* parentNode)
+    : GenericEditor (parentNode)
+{
+    desiredWidth = 165;
+
+    recordNode = parentNode;
+
+    fifoDrawerButton = std::make_unique<FifoDrawerButton> (getNameAndId() + " Fifo Drawer Button");
+    fifoDrawerButton->setBounds (4, 40, 10, 78);
+    fifoDrawerButton->addListener (this);
+    addAndMakeVisible (fifoDrawerButton.get());
+
+    diskMonitor = std::make_unique<DiskMonitor> (recordNode);
+    diskMonitor->setBounds (18, 33, 15, 92);
+    addAndMakeVisible (diskMonitor.get());
+
+    addCustomParameterEditor (new RecordPathParameterEditor (parentNode->getParameter ("directory")), 42, 32);
+    addComboBoxParameterEditor (Parameter::PROCESSOR_SCOPE, "engine", 42, 57);
+
+    for (auto& p : { "directory", "engine" })
+    {
+        auto* ed = getParameterEditor (p);
+        ed->setLayout (ParameterEditor::Layout::nameHidden);
+        ed->setBounds (ed->getX(), ed->getY(), 110, ed->getHeight());
+    }
+
+    addCustomParameterEditor (new RecordToggleParameterEditor (parentNode->getParameter ("events")), 40, 85);
+    addCustomParameterEditor (new RecordToggleParameterEditor (parentNode->getParameter ("spikes")), 40, 107);
+
+    // Show the fifo monitors by default
+    fifoDrawerButton->triggerClick();
 }
 
 void RecordNodeEditor::timerCallback()
 {
-
-	/* Disable buttons while recording */
-	if (dataPathButton->isEnabled() && recordNode->recordThread->isThreadRunning())
-	{
-		dataPathButton->setEnabled(false);
-		engineSelectCombo->setEnabled(false);
-		eventRecord->setEnabled(false);
-		spikeRecord->setEnabled(false);
-	}
-	else if (!dataPathButton->isEnabled() && !recordNode->recordThread->isThreadRunning())
-	{
-		dataPathButton->setEnabled(true);
-		engineSelectCombo->setEnabled(true);
-		eventRecord->setEnabled(true);
-		spikeRecord->setEnabled(true);
-	}
-
+    fifoDrawerButton->triggerClick();
+    stopTimer();
 }
 
-void RecordNodeEditor::comboBoxChanged(ComboBox* box)
+void RecordNodeEditor::updateSyncMonitors()
 {
+    for (auto stream : getProcessor()->getDataStreams())
+    {
+        syncStartTimeMonitors[stream->getStreamId()] = streamSelector->getSyncStartTimeMonitor (stream);
+        syncAccuracyMonitors[stream->getStreamId()] = streamSelector->getSyncAccuracyMonitor (stream);
+        lastSyncEventMonitors[stream->getStreamId()] = streamSelector->getlastSyncEventMonitor (stream);
+    }
 
-	if (!recordNode->recordThread->isThreadRunning())
-	{
-		uint8 selectedEngineIndex = box->getSelectedId();
-
-		//Prevent using OpenEphys format if > 300 channels coming into Record Node
-		if (recordNode->getNumInputs() > 300 && selectedEngineIndex == 2)
-		{
-			AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
-				"WARNING!", "Open Ephys format does not support > 300 channels. Resetting to Binary format");
-			box->setSelectedItemIndex(0);
-			recordNode->setEngine(0);
-			return;
-		}
-		recordNode->setEngine(selectedEngineIndex-1);
-	}
-
+    if (recordNode != nullptr)
+        recordNode->updateSyncMonitors();
 }
 
-void RecordNodeEditor::updateSubprocessorFifos()
+void RecordNodeEditor::updateFifoMonitors()
 {
-	if (recordNode->getNumSubProcessors() != subProcMonitors.size())
-	{
+    auto removeExistingMonitors = [this] (std::vector<ParameterEditor*>& monitors)
+    {
+        for (auto& monitor : monitors)
+        {
+            for (auto& ed : this->parameterEditors)
+            {
+                if (ed == monitor)
+                {
+                    removeChildComponent (monitor);
+                    parameterEditors.removeObject (monitor);
+                }
+            }
+        }
+        monitors.clear();
+    };
 
-		subProcLabels.clear();
-		subProcMonitors.clear();
-		subProcRecords.clear();
+    removeExistingMonitors (streamMonitors);
+    removeExistingMonitors (syncMonitors);
 
-		std::map<int, std::map<int, std::vector<bool>>>::iterator it;
-		std::map<int, std::vector<bool>>::iterator ptr;
+    int streamCount = 0;
+    for (auto& stream : recordNode->getDataStreams())
+    {
+        uint64 streamId = stream->getStreamId();
 
-		int i = 0;
-		for (it = recordNode->dataChannelStates.begin(); it != recordNode->dataChannelStates.end(); it++) {
+        // Add a recording channel selector for each stream
+        Parameter* channels = recordNode->getDataStream (streamId)->getParameter ("channels");
+        recordNode->getDataStream (streamId)->setColour ("channels", getLookAndFeel().findColour (ProcessorColour::IDs::RECORD_COLOUR));
+        addCustomParameterEditor (new RecordChannelsParameterEditor (recordNode, channels), 18 + streamCount * 20, 32);
+        parameterEditors.getLast()->setVisible (! getCollapsedState());
+        parameterEditors.getLast()->disableUpdateOnSelectedStreamChanged();
+        streamMonitors.push_back (parameterEditors.getLast());
 
-			for (ptr = it->second.begin(); ptr != it->second.end(); ptr++) {
+        // Add a sync line selector for each stream
+        Parameter* syncLineParam = recordNode->getDataStream (streamId)->getParameter ("sync_line");
+        Parameter* mainSyncParam = recordNode->getParameter ("main_sync");
+        addSyncLineParameterEditor ((TtlLineParameter*) syncLineParam, (SelectedStreamParameter*) mainSyncParam, 18 + streamCount * 20, 110);
+        parameterEditors.getLast()->setVisible (! getCollapsedState());
+        parameterEditors.getLast()->disableUpdateOnSelectedStreamChanged();
+        syncMonitors.push_back (parameterEditors.getLast());
 
-				if (recordNode->dataChannelStates[it->first][ptr->first].size())
-				{
-
-					String name = "SP" + String(i);
-					subProcLabels.add(new Label(name, name));
-					subProcLabels.getLast()->setBounds(13 + i * 20, 24, 40, 20);
-					subProcLabels.getLast()->setFont(Font("Small Text", 7.0f, Font::plain));
-					addAndMakeVisible(subProcLabels.getLast());
-					subProcLabels.getLast()->setVisible(false);
-
-					subProcMonitors.add(new FifoMonitor(recordNode, it->first, ptr->first));
-					subProcMonitors.getLast()->setBounds(18 + i * 20, 43, 15, 62);
-					addAndMakeVisible(subProcMonitors.getLast());
-					subProcMonitors.getLast()->setVisible(false);
-
-					subProcRecords.add(new SyncControlButton(recordNode, "SP" + String(i), it->first, ptr->first));
-					subProcRecords.getLast()->setBounds(18 + i * 20, 110, 15, 15);
-					subProcRecords.getLast()->addListener(this);
-					addAndMakeVisible(subProcRecords.getLast());
-					subProcRecords.getLast()->setVisible(false);
-
-					i++;
-
-				}
-
-			}
-		}
-
-
-	} 
-}
-
-void RecordNodeEditor::buttonEvent(Button *button)
-{
-
-	if (button == masterRecord) 
-	{
-		//TODO: Clicking on the master record monitor should do something useful in the future...
-	}
-	else if (button == eventRecord && !recordNode->recordThread->isThreadRunning())
-	{
-		recordNode->setRecordEvents(button->getToggleState());
-	}
-	else if (button == spikeRecord && !recordNode->recordThread->isThreadRunning())
-	{
-		recordNode->setRecordSpikes(button->getToggleState());
-	}
-	else if (button == fifoDrawerButton)
-	{
-		updateSubprocessorFifos();
-		if (button->getToggleState())
-			showSubprocessorFifos(true);
-		else
-			showSubprocessorFifos(false);
-	} 
-	else if (subProcRecords.contains((SyncControlButton*)button))
-	{
-		//Should be handled by SyncControlButton class
-		/*
-		int subProcIdx = subProcRecords.indexOf((SyncControlButton *)button);
-		FifoMonitor* fifo = subProcMonitors[subProcIdx];
-		bool enabled = button->getToggleState();
-		fifo->channelStates.clear();
-		int srcIndex = ((SyncControlButton*)button)->srcIndex;
-		int subIndex = ((SyncControlButton*)button)->subProcIdx;
-		for (int i = 0; i < recordNode->m[srcIndex][subIndex].size(); i++)
-			fifo->channelStates.push_back(enabled);
-		recordNode->updateChannelStates(((SyncControlButton*)button)->srcIndex, ((SyncControlButton*)button)->subProcIdx, fifo->channelStates);
-		*/
-	}
-	else if (button == dataPathButton)
-	{
-		LOGD("Change data write directory!");
-
-		FileChooser chooseWriteDirectory ("Please select the location to write data to...",
-											File(dataPathLabel->getText()), "");
-
-		if (chooseWriteDirectory.browseForDirectory())
-		{
-			recordNode->setDataDirectory(chooseWriteDirectory.getResult());
-			dataPathLabel->setText(chooseWriteDirectory.getResult().getFullPathName(), juce::NotificationType::dontSendNotification);
-			dataPathLabel->setTooltip(dataPathLabel->getText());
-		}
-
-	}
-
-}
-
-void RecordNodeEditor::labelTextChanged(Label* label)
-{
-	if(label == dataPathLabel)
-	{
-		recordNode->setDataDirectory(label->getText());
-		label->setTooltip(label->getText());
-	}
+        streamCount++;
+    }
 }
 
 void RecordNodeEditor::collapsedStateChanged()
 {
-
-	if (getCollapsedState())
-	{
-		for (auto spl : subProcLabels)
-			spl->setVisible(false);
-		for (auto spm : subProcMonitors)
-			spm->setVisible(false);
-		for (auto spr : subProcRecords)
-			spr->setVisible(false);
-	} 
-	else
-	{
-		for (auto spl : subProcLabels)
-			spl->setVisible(subprocessorsVisible);
-		for (auto spm : subProcMonitors)
-			spm->setVisible(subprocessorsVisible);
-		for (auto spr : subProcRecords)
-			spr->setVisible(subprocessorsVisible);
-	}
-	
-	
+    if (getCollapsedState())
+    {
+        for (auto monitor : streamMonitors)
+            monitor->setVisible (false);
+        for (auto monitor : syncMonitors)
+            monitor->setVisible (false);
+    }
+    else
+    {
+        for (auto monitor : streamMonitors)
+            monitor->setVisible (fifoDrawerButton.get()->getToggleState());
+        for (auto monitor : syncMonitors)
+            monitor->setVisible (fifoDrawerButton.get()->getToggleState());
+    }
 }
 
-void RecordNodeEditor::setDataDirectory(String dir)
+void RecordNodeEditor::updateSettings()
 {
-	dataPathLabel->setText(dir, sendNotificationSync);
+    updateSyncMonitors();
+    updateFifoMonitors();
+    showFifoMonitors (fifoDrawerButton->getToggleState());
 }
 
-void RecordNodeEditor::showSubprocessorFifos(bool show)
+void RecordNodeEditor::buttonClicked (Button* button)
 {
-
-	subprocessorsVisible = show;
-
-	if (show)
-		numSubprocessors = recordNode->getNumSubProcessors();
-
-	int dX = 20 * (numSubprocessors + 1);
-	dX = show ? dX : -dX;
-
-	fifoDrawerButton->setBounds(
-		fifoDrawerButton->getX() + dX, fifoDrawerButton->getY(),
-		fifoDrawerButton->getWidth(), fifoDrawerButton->getHeight());
-
-	masterLabel->setBounds(
-		masterLabel->getX() + dX, masterLabel->getY(),
-		masterLabel->getWidth(), masterLabel->getHeight());
-
-	masterMonitor->setBounds(
-		masterMonitor->getX() + dX, masterMonitor->getY(),
-		masterMonitor->getWidth(), masterMonitor->getHeight());
-
-	masterRecord->setBounds(
-		masterRecord->getX() + dX, masterRecord->getY(),
-		masterRecord->getWidth(), masterRecord->getHeight());
-
-	dataPathLabel->setBounds(
-		dataPathLabel->getX() + dX, dataPathLabel->getY(),
-		dataPathLabel->getWidth(), dataPathLabel->getHeight());
-
-	dataPathButton->setBounds(
-		dataPathButton->getX() + dX, dataPathButton->getY(),
-		dataPathButton->getWidth(), dataPathButton->getHeight());
-
-	engineSelectCombo->setBounds(
-		engineSelectCombo->getX() + dX, engineSelectCombo->getY(),
-		engineSelectCombo->getWidth(), engineSelectCombo->getHeight());
-
-	recordEventsLabel->setBounds(
-		recordEventsLabel->getX() + dX, recordEventsLabel->getY(),
-		recordEventsLabel->getWidth(), recordEventsLabel->getHeight());
-
-	eventRecord->setBounds(
-		eventRecord->getX() + dX, eventRecord->getY(),
-		eventRecord->getWidth(), eventRecord->getHeight());
-
-	recordSpikesLabel->setBounds(
-		recordSpikesLabel->getX() + dX, recordSpikesLabel->getY(),
-		recordSpikesLabel->getWidth(), recordSpikesLabel->getHeight());
-
-	spikeRecord->setBounds(
-		spikeRecord->getX() + dX, spikeRecord->getY(),
-		spikeRecord->getWidth(), spikeRecord->getHeight());
-
-	for (auto spl : subProcLabels)
-		spl->setVisible(show);
-	for (auto spm : subProcMonitors)
-		spm->setVisible(show);
-	for (auto spr : subProcRecords)
-		spr->setVisible(show);
-
-	desiredWidth += dX;
-
-	CoreServices::highlightEditor(this);
-	deselect();
-
+    if (button == fifoDrawerButton.get())
+    {
+        showFifoMonitors (button->getToggleState());
+    }
 }
 
-FifoDrawerButton::FifoDrawerButton(const String &name) : DrawerButton(name)
+void RecordNodeEditor::setStreamStartTime (uint16 streamId, bool isSynchronized, float offsetMs)
 {
+    if (syncStartTimeMonitors.find (streamId) != syncStartTimeMonitors.end())
+    {
+        if (syncStartTimeMonitors[streamId] != nullptr)
+            syncStartTimeMonitors[streamId]->setSyncMetric (isSynchronized, offsetMs);
+    }
 }
 
-FifoDrawerButton::~FifoDrawerButton()
+void RecordNodeEditor::setLastSyncEvent (uint16 streamId, bool isSynchronized, float syncTimeSeconds)
 {
+    if (lastSyncEventMonitors.find (streamId) != lastSyncEventMonitors.end())
+    {
+        if (lastSyncEventMonitors[streamId] != nullptr)
+            lastSyncEventMonitors[streamId]->setSyncMetric (isSynchronized, syncTimeSeconds);
+    }
 }
 
-void FifoDrawerButton::paintButton(Graphics &g, bool isMouseOver, bool isButtonDown)
+void RecordNodeEditor::setSyncAccuracy (uint16 streamId, bool isSynchronized, float syncAccuracy)
 {
-	g.setColour(Colour(110, 110, 110));
-	if (isMouseOver)
-		g.setColour(Colour(210, 210, 210));
-
-	g.drawVerticalLine(3, 0.0f, getHeight());
-	g.drawVerticalLine(5, 0.0f, getHeight());
-	g.drawVerticalLine(7, 0.0f, getHeight());
+    if (syncAccuracyMonitors.find (streamId) != syncAccuracyMonitors.end())
+    {
+        if (syncAccuracyMonitors[streamId] != nullptr)
+            syncAccuracyMonitors[streamId]->setSyncMetric (isSynchronized, syncAccuracy);
+    }
 }
 
-SyncControlButton::SyncControlButton(RecordNode* _node, const String& name, int _srcIdx, int _subProcIdx) : Button(name) 
+void RecordNodeEditor::showFifoMonitors (bool show)
 {
-	srcIndex = _srcIdx;
-	subProcIdx = _subProcIdx;
-	node = _node;
-	isMaster = node->isMasterSubprocessor(srcIndex, subProcIdx);
-    startTimer(100);
+    int dX = 20 * (recordNode->getNumDataStreams() + 1);
+    dX = show ? dX : 0;
+
+    fifoDrawerButton->setBounds (
+        4 + dX, fifoDrawerButton->getY(), fifoDrawerButton->getWidth(), fifoDrawerButton->getHeight());
+
+    diskMonitor->setBounds (
+        18 + dX, diskMonitor->getY(), diskMonitor->getWidth(), diskMonitor->getHeight());
+
+    for (auto& p : { "directory", "engine", "events", "spikes" })
+    {
+        auto* ed = getParameterEditor (p);
+        ed->setBounds (42 + dX, ed->getY(), ed->getWidth(), ed->getHeight());
+    }
+
+    desiredWidth = 165 + dX;
+
+    if (getCollapsedState())
+        return;
+
+    for (auto& monitor : streamMonitors)
+        monitor->setVisible (show);
+    for (auto monitor : syncMonitors)
+        monitor->setVisible (show);
+
+    CoreServices::highlightEditor (this);
+    deselect();
 }
 
-SyncControlButton::~SyncControlButton() {}
-
-void SyncControlButton::timerCallback()
+void FifoDrawerButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
-    repaint();
-}
+    g.setColour (Colour (110, 110, 110));
+    if (isMouseOver)
+        g.setColour (Colour (210, 210, 210));
 
-void SyncControlButton::componentBeingDeleted(Component &component)
-{
-	/*Capture button channel states and send back to record node. */
-
-	auto* syncChannelSelector = (SyncChannelSelector*)component.getChildComponent(0);
-	if (syncChannelSelector->isMaster)
-	{
-		LOGD("Set master: {", srcIndex, ",", subProcIdx, "}");
-		node->setMasterSubprocessor(srcIndex, subProcIdx);
-		isMaster = true;
-	}
-
-	for (int i = 0; i < syncChannelSelector->buttons.size(); i++)
-	{
-		if (syncChannelSelector->buttons[i]->getToggleState())
-		{
-			node->setSyncChannel(srcIndex, subProcIdx, i);
-			break;
-		}
-
-	}
-
-	repaint();
-}
-
-void SyncControlButton::mouseUp(const MouseEvent &event)
-{
-
-	if (!node->recordThread->isThreadRunning() && event.mods.isLeftButtonDown())
-	{
-
-		std::vector<bool> channelStates;
-		for (int i = 0; i < 8; i++)
-			channelStates.push_back(false);
-
-		int nEvents = node->eventMap[srcIndex][subProcIdx];
-		int syncChannel = node->getSyncChannel(srcIndex,subProcIdx);
-		
-		auto* channelSelector = new SyncChannelSelector(nEvents,syncChannel,node->isMasterSubprocessor(srcIndex, subProcIdx));
-
-		CallOutBox& myBox
-			= CallOutBox::launchAsynchronously (channelSelector, getScreenBounds(), nullptr);
-
-		myBox.addComponentListener(this);
-		return;
-
-	}
-}
-
-void SyncControlButton::paintButton(Graphics &g, bool isMouseOver, bool isButtonDown)
-{
-	g.setColour(Colour(0,0,0));
-    g.fillRoundedRectangle(0,0,getWidth(),getHeight(),0.2*getWidth());
-
-	g.setColour(Colour(110,110,110));
-    g.fillRoundedRectangle(1, 1, getWidth() - 2, getHeight() - 2, 0.2 * getWidth());
-
-	if (srcIndex > 0 && CoreServices::getAcquisitionStatus())
-	{
-
-		switch(node->synchronizer->getStatus(srcIndex, subProcIdx)) {
-                
-            case SyncStatus::OFF :
-            {
-  
-                if (isMouseOver)
-                {
-                    //LIGHT GREY
-                    g.setColour(Colour(210, 210, 210));
-                }
-                else
-                {
-                    //DARK GREY
-                    g.setColour(Colour(110, 110, 110));
-                }
-                break;
-            }
-            case SyncStatus::SYNCING :
-            {
-
-                if (isMouseOver)
-                {
-                    //LIGHT ORANGE
-                   g.setColour(Colour(255,216,177));
-                }
-                else
-                {
-                    //DARK ORAN
-                   g.setColour(Colour(255,165,0));
-                }
-                break;
-            }
-            case SyncStatus::SYNCED :
-            {
-
-                if (isMouseOver)
-                {
-                    //LIGHT GREEN
-                    g.setColour(Colour(0, 255, 0));
-                }
-                else
-                {
-                    //DARK GREEN
-                    g.setColour(Colour(20, 255, 20));
-                }
-                break;
-            
-            }
-        }
-
-	}
-    
-    g.fillRoundedRectangle(1, 1, getWidth() - 2, getHeight() - 2, 0.2 * getWidth());
-
-	if (node->isMasterSubprocessor(srcIndex, subProcIdx))
-	{
-		g.setColour(Colour(255,255,255));
-		g.setFont(Font(10));
-		g.drawText("M", 0, 0, getWidth(), getHeight(), juce::Justification::centred);
-	}
-
-}
-
-RecordToggleButton::RecordToggleButton(RecordNode* _node, const String& name) : Button(name) {
-	setClickingTogglesState(true);
-	node = _node;
-    startTimer(200);
-}
-
-RecordToggleButton::~RecordToggleButton() {}
-
-void RecordToggleButton::timerCallback()
-{
-    repaint();
-}
-
-void RecordToggleButton::paintButton(Graphics &g, bool isMouseOver, bool isButtonDown)
-{
-    
-    g.setColour(Colour(0,0,0));
-    g.fillRoundedRectangle(0,0,getWidth(),getHeight(),0.2*getWidth());
-
-	if (!getToggleState())
-		g.setColour(Colour(110,110,110));
-	else
-		g.setColour(Colour(255,0,0));
-    
-    g.fillRoundedRectangle(1, 1, getWidth() - 2, getHeight() - 2, 0.2 * getWidth());
-
-	/*Draw static black circle in center on top */
-	g.setColour(Colour(0,0,0));
-	g.fillEllipse(0.35*getWidth(), 0.35*getHeight(), 0.3*getWidth(), 0.3*getHeight());
-
-}
-
-FifoMonitor::FifoMonitor(RecordNode* node, int srcID, int subID) : recordNode(node), srcID(srcID), subID(subID), fillPercentage(0.5)
-{
-
-	startTimer(500);
-}
-
-/* RECORD CHANNEL SELECTOR LISTENER */
-void FifoMonitor::mouseDoubleClick(const MouseEvent &event)
-{
-
-	// Ignore right-clicks...add functionality for right-clicks later...
-	if (event.mods.isRightButtonDown())
-		return;
-
-	if (srcID < 0) //TODO: Master box was selected; show read-only channel selector
-		return;
-
-	channelStates = recordNode->dataChannelStates[srcID][subID];
-	
-	bool editable = !recordNode->recordThread->isThreadRunning();
-    auto* channelSelector = new RecordChannelSelector(channelStates, editable);
- 
-    CallOutBox& myBox
-        = CallOutBox::launchAsynchronously (channelSelector, getScreenBounds(), nullptr);
-
-	myBox.addComponentListener(this);
-
-}
-void FifoMonitor::componentBeingDeleted(Component &component)
-{
-	/*Capture button channel states and send back to record node. */
-
-	auto* channelSelector = (RecordChannelSelector*)component.getChildComponent(0);
-
-	channelStates.clear();
-	for (auto* btn : channelSelector->channelButtons)
-		channelStates.push_back(btn->getToggleState());
-
-	recordNode->updateChannelStates(srcID, subID, channelStates);
-
-	component.removeComponentListener(this);
-}
-
-void FifoMonitor::timerCallback()
-{
-
-	if (srcID < 0) /* Disk space monitor */
-	{
-		float diskSpace = (float)recordNode->getDataDirectory().getBytesFreeOnVolume() / recordNode->getDataDirectory().getVolumeTotalSize();
-
-		if (diskSpace > 0)
-			setFillPercentage(1.0f - diskSpace);
-	}
-	else /* Subprocessor monitor */
-	{
-		setFillPercentage(recordNode->fifoUsage[srcID][subID]);
-	}
-
-}
-
-void FifoMonitor::setFillPercentage(float fill_)
-{
-	fillPercentage = fill_;
-
-	repaint();
-}
-
-void FifoMonitor::paint(Graphics &g)
-{
-	g.setColour(Colours::grey);
-	g.fillRoundedRectangle(0, 0, this->getWidth(), this->getHeight(), 4);
-	g.setColour(Colours::lightslategrey);
-	g.fillRoundedRectangle(2, 2, this->getWidth() - 4, this->getHeight() - 4, 2);
-
-	if (fillPercentage < 0.7)	
-		g.setColour(Colours::yellow);
-	else if (fillPercentage < 0.9)
-		g.setColour(Colours::orange);
-	else
-		g.setColour(Colours::red);
-	
-	float barHeight = (this->getHeight() - 4) * fillPercentage;
-	g.fillRoundedRectangle(2, this->getHeight() - 2 - barHeight, this->getWidth() - 4, barHeight, 2);
+    g.drawVerticalLine (5, 0.0f, getHeight());
 }

@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -21,259 +21,500 @@
 
 */
 
-
 #include "CoreServices.h"
 #include "AccessClass.h"
 
+#include "Processors/Events/Event.h"
+#include "Processors/MessageCenter/MessageCenterEditor.h"
 #include "Processors/ProcessorGraph/ProcessorGraph.h"
 #include "Processors/RecordNode/RecordNode.h"
-#include "UI/EditorViewport.h"
 #include "UI/ControlPanel.h"
-#include "Processors/MessageCenter/MessageCenterEditor.h"
-#include "Processors/Events/Events.h"
-
+#include "UI/EditorViewport.h"
+#include "UI/PopupComponent.h"
+#include "Processors/Merger/Merger.h"
 
 using namespace AccessClass;
 
-
 namespace CoreServices
 {
-	void updateSignalChain(GenericEditor* source)
-	{
-		getProcessorGraph()->updateSettings(source->getProcessor());
-	}
+void updateSignalChain (GenericProcessor* source)
+{
+    getProcessorGraph()->updateSettings (source);
+}
 
-	bool getRecordingStatus()
-	{
-		return getControlPanel()->recordButton->getToggleState();
-	}
+void updateSignalChain (GenericEditor* source)
+{
+    updateSignalChain (source->getProcessor());
+}
 
-	void setRecordingStatus(bool enable)
-	{
-		getControlPanel()->setRecordState(enable);
-	}
+void saveRecoveryConfig()
+{
+    File configsDir = getSavedStateDirectory();
+    if (! configsDir.getFullPathName().contains ("plugin-GUI" + File::getSeparatorString() + "Build"))
+        configsDir = configsDir.getChildFile ("configs-api" + String (PLUGIN_API_VER));
 
-	bool getAcquisitionStatus()
-	{
-		return getControlPanel()->getAcquisitionState();
-	}
+    EditorViewport* ev = getEditorViewport();
+    File recoveryFile = configsDir.getChildFile ("recoveryConfig.xml");
+    //NOTE: Recovery config will not get saved in headless mode
+    if (ev != nullptr)
+        ev->saveState (recoveryFile);
+}
 
-	void setAcquisitionStatus(bool enable)
-	{
-		getControlPanel()->setAcquisitionState(enable);
-	}
+void loadSignalChain (String path)
+{
+    File fileToLoad (path);
 
-	void sendStatusMessage(const String& text)
-	{
-		getBroadcaster()->sendActionMessage(text);
-	}
+    if (fileToLoad.existsAsFile())
+    {
+        if (getEditorViewport() != nullptr)
+            getEditorViewport()->loadState (File (path));
+        else // headless mode
+        {
+            XmlDocument doc (fileToLoad);
+            std::unique_ptr<XmlElement> xml = doc.getDocumentElement();
+            AccessClass::getProcessorGraph()->loadFromXml (xml.get());
+        }
+    }
+}
 
-	void sendStatusMessage(const char* text)
-	{
-		getBroadcaster()->sendActionMessage(text);
-	}
+bool getAcquisitionStatus()
+{
+    return getControlPanel()->getAcquisitionState();
+}
 
-	void highlightEditor(GenericEditor* ed)
-	{
-		getEditorViewport()->makeEditorVisible(ed);
-	}
+void setAcquisitionStatus (bool enable)
+{
+    const MessageManagerLock mml;
+    getControlPanel()->setAcquisitionState (enable);
+}
 
-	juce::int64 getGlobalTimestamp()
-	{
-		return getProcessorGraph()->getGlobalTimestamp(false);
-	}
+bool getRecordingStatus()
+{
+    return getControlPanel()->getRecordingState();
+}
 
-	juce::uint32 getGlobalTimestampSourceFullId()
-	{
-		return getProcessorGraph()->getGlobalTimestampSourceFullId();
-	}
+void setRecordingStatus (bool enable)
+{
+    const MessageManagerLock mml;
+    getControlPanel()->setRecordingState (enable, true); // starts recording regardless of sync status
+}
 
-	juce::int64 getSoftwareTimestamp()
-	{
-		return getProcessorGraph()->getGlobalTimestamp(true);
-	}
+void sendStatusMessage (const String& text)
+{
+    LOGD ("CoreServices::sendStatusMessage: ", text);
+    getBroadcaster()->sendActionMessage (text);
+}
 
-	float getGlobalSampleRate()
-	{
-		return getProcessorGraph()->getGlobalSampleRate(false);
-	}
+void sendStatusMessage (const char* text)
+{
+    LOGD ("CoreServices::sendStatusMessage: ", String (text));
+    getBroadcaster()->sendActionMessage (text);
+}
 
-	float getSoftwareSampleRate()
-	{
-		return getProcessorGraph()->getGlobalSampleRate(true);
-	}
+void highlightEditor (GenericEditor* ed)
+{
+    getEditorViewport()->makeEditorVisible (ed);
+}
 
-	void setRecordingDirectory(String dir)
-	{
-		getControlPanel()->setRecordingDirectory(dir);
-		//Updates path in all record nodes, only when programatically calling the method
-		for (auto* node : getProcessorGraph()->getRecordNodes())
-		{
-			static_cast<RecordNodeEditor*>(node->getEditor())->setDataDirectory(dir);
-		}
-	}
+juce::int64 getSystemTime()
+{
+    return Time::currentTimeMillis();
+}
 
-	File getRecordingDirectory()
-	{
-		return getControlPanel()->getRecordingDirectory();
-	}
+juce::int64 getRecordingTime()
+{
+    return getControlPanel()->getRecordingTime();
+}
 
-	void createNewRecordingDir()
-	{
-		getControlPanel()->labelTextChanged(NULL);
-	}
+void setRecordingParentDirectory (String dir)
+{
+    if (File (dir).exists())
+    {
+        getControlPanel()->setRecordingParentDirectory (dir);
+    }
+    else
+    {
+        sendStatusMessage (dir + " not found.");
+    }
+}
 
-	void setPrependTextToRecordingDir(String text)
-	{
-		getControlPanel()->setPrependText(text);
-	}
+File getRecordingParentDirectory()
+{
+    return getControlPanel()->getRecordingParentDirectory();
+}
 
-	void setAppendTextToRecordingDir(String text)
-	{
-		getControlPanel()->setAppendText(text);
-	}
+void setRecordingDirectoryBaseText (String text)
+{
+    getControlPanel()->setRecordingDirectoryBaseText (text);
+}
 
-	std::vector<RecordEngineManager*> getAvailableRecordEngines()
-	{
-		return getControlPanel()->getAvailableRecordEngines();
-	}
+String getRecordingDirectoryBaseText()
+{
+    return getControlPanel()->getRecordingDirectoryBaseText();
+}
 
-	String getSelectedRecordEngineId()
-	{
-		return getControlPanel()->getSelectedRecordEngineId();
-	}
+String getRecordingDirectoryName()
+{
+    return getControlPanel()->getRecordingDirectoryName();
+}
 
-	bool setSelectedRecordEngineId(String id)
-	{
-		return getControlPanel()->setSelectedRecordEngineId(id);
-	}
+void createNewRecordingDirectory()
+{
+    getControlPanel()->createNewRecordingDirectory();
+}
 
-	int getSelectedRecordEngineIdx()
-	{
-		return getControlPanel()->recordSelector->getSelectedId();
-	}
+void setRecordingDirectoryPrependText (String text)
+{
+    getControlPanel()->setRecordingDirectoryPrependText (text);
+}
 
-	namespace RecordNode
-	{
+void setRecordingDirectoryAppendText (String text)
+{
+    getControlPanel()->setRecordingDirectoryAppendText (text);
+}
 
-		void createNewrecordingDir()
+String getRecordingDirectoryPrependText()
+{
+    return getControlPanel()->getRecordingDirectoryPrependText();
+}
+
+String getRecordingDirectoryAppendText()
+{
+    return getControlPanel()->getRecordingDirectoryAppendText();
+}
+
+std::vector<RecordEngineManager*> getAvailableRecordEngines()
+{
+    return getControlPanel()->getAvailableRecordEngines();
+}
+
+String getDefaultRecordEngineId()
+{
+    return getControlPanel()->getSelectedRecordEngineId();
+}
+
+bool setDefaultRecordEngine (String id)
+{
+    return getControlPanel()->setSelectedRecordEngineId (id);
+}
+
+bool allRecordNodesAreSynchronized()
+{
+    for (auto node : getProcessorGraph()->getRecordNodes())
+    {
+        if (! node->isSynchronized())
+            return false;
+    }
+
+    return true;
+}
+
+Array<int> getAvailableRecordNodeIds()
+{
+    Array<int> nodeIds;
+
+    for (auto node : getProcessorGraph()->getRecordNodes())
+    {
+        nodeIds.add (node->getNodeId());
+    }
+
+    return nodeIds;
+}
+
+GenericProcessor* getProcessorById (uint16_t nodeId)
+{
+    if (getProcessorGraph() == nullptr)
+    {
+        return nullptr;
+    }
+    return getProcessorGraph()->getProcessorWithNodeId (nodeId);
+}
+
+std::vector<int> getPredecessorProcessorIds (GenericProcessor* node)
+{
+    std::vector<int> predecessor_node_ids;
+
+    std::queue<GenericProcessor*> queued;
+    queued.push (node);
+    bool is_original = true;
+    while (! queued.empty())
+    {
+        auto cur = queued.front();
+        queued.pop();
+
+        // Don't push on the original node itself, nor populate the IDs for a merger/splitter
+        if (! cur->isMerger() && ! cur->isSplitter() && ! is_original)
+        {
+            predecessor_node_ids.push_back (cur->getNodeId());
+        }
+        is_original = false;
+
+        if (cur->isMerger())
+        {
+            Merger* merger = (Merger*) cur;
+            if (merger->getSourceNode (0) != nullptr)
+            {
+                queued.push (merger->getSourceNode (0));
+            }
+            if (merger->getSourceNode (1) != nullptr)
+            {
+                queued.push (merger->getSourceNode (1));
+            }
+        }
+        else
+        {
+            auto parent_node = cur->getSourceNode();
+            if (parent_node != nullptr)
+            {
+                queued.push (parent_node);
+            }
+        }
+    }
+
+    return predecessor_node_ids;
+}
+
+GenericProcessor* getProcessorByName (String processorName, bool onlySearchSources)
+{
+    if (getProcessorGraph() == nullptr)
+    {
+        return nullptr;
+    }
+    Array<GenericProcessor*> processors;
+    if (onlySearchSources)
+    {
+        processors = getProcessorGraph()->getRootNodes();
+    }
+    else
+    {
+        processors = getProcessorGraph()->getListOfProcessors();
+    }
+
+    for (const auto& processor : processors)
+    {
+        if (processor->getName() == processorName)
+        {
+            return processor;
+        }
+    }
+
+    return nullptr;
+}
+
+namespace RecordNode
+{
+
+    void setRecordingDirectory (String dir, int nodeId, bool applyToAll)
+    {
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId || applyToAll)
+            {
+                node->getParameter ("directory")->setNextValue (dir);
+            }
+        }
+    }
+
+    File getRecordingDirectory (int nodeId)
+    {
+        File directory;
+
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                directory = node->getDataDirectory();
+        }
+
+        return directory;
+    }
+
+    float getFreeSpaceAvailable (int nodeId)
+    {
+        float freeSpace = -1.0f;
+
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                freeSpace = node->getFreeSpaceKilobytes();
+        }
+
+        return freeSpace;
+    }
+
+    String getRecordEngineId (int nodeId)
+    {
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                return node->getEngineId();
+        }
+        return String ("NO_MATCHING_NODE_FOUND");
+    }
+
+    void setRecordEngine (String id, int nodeId, bool applyToAll)
+    {
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId || applyToAll)
+                node->setEngine (id);
+        }
+    }
+
+    int getRecordingNumber (int nodeId)
+    {
+        int lastRecordingNum = -1;
+
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                lastRecordingNum = node->getRecordingNumber();
+        }
+
+        return lastRecordingNum;
+    }
+
+    int getExperimentNumber (int nodeId)
+    {
+        int experimentNumber = -1;
+
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                experimentNumber = node->getExperimentNumber();
+        }
+
+        return experimentNumber;
+    }
+
+    void createNewRecordingDirectory (int nodeId)
+    {
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                node->createNewDirectory(true);
+        }
+    }
+
+    bool isSynchronized (int nodeId)
+    {
+        for (auto* node : getProcessorGraph()->getRecordNodes())
+        {
+            if (node->getNodeId() == nodeId)
+                return node->isSynchronized();
+        }
+        return false;
+    }
+
+    /* NOT YET IMPLEMENTED -- these functions are currently global only
+
+		void setRecordingStatus(int nodeId, bool status)
 		{
 			for (auto* node : getProcessorGraph()->getRecordNodes())
 			{
-				node->createNewDirectory();
+				if (node->getNodeId() == nodeId)
+				{
+					if (status && !getRecordingStatus(nodeId))
+					{
+						node->startRecording();
+						return;
+					}
+
+					if (!status && getRecordingStatus(nodeId))
+					{
+						node->stopRecording();
+						return;
+					}
+				}
 			}
 		}
 
-		//TODO: This needs to be well-defined...just testing for now P.K.
-		int getRecordingNumber()
+		bool getRecordingStatus(int nodeId)
 		{
-			int lastRecordingNum = -1;
+			bool status = false;
 
 			for (auto* node : getProcessorGraph()->getRecordNodes())
 			{
-				lastRecordingNum = node->getRecordingNumber();
+				if (node->getNodeId() == nodeId)
+					status = node->getRecordingStatus();
 			}
 
-			return lastRecordingNum;
-		}
-		
-		File getRecordingPath()
-		{
-			return File();
-		}
+			return status;
+		}*/
 
-		int getExperimentNumber()
-		{
-			
-			int experimentNumber = -1;
+}; // namespace RecordNode
 
-			for (auto* node : getProcessorGraph()->getRecordNodes())
-			{
-				experimentNumber = node->getExperimentNumber();
-			}
+//const char* getApplicationResource(const char* name, int& size)
+//{
+//	return BinaryData::getNamedResource(name, size);
+//}
 
-			return experimentNumber;
-		}
-
-		bool getRecordThreadStatus()
-		{
-			
-			for (auto* node : getProcessorGraph()->getRecordNodes())
-			{
-				if (node->getRecordThreadStatus())
-					return true;
-			}
-
-			return false;
-		}
-
-		/*
-		void writeSpike(const SpikeEvent* spike, const SpikeChannel* chan)
-		{
-			getProcessorGraph()->getRecordNode()->writeSpike(spike, chan);
-		}
-
-		void registerSpikeSource(GenericProcessor* processor)
-		{
-			getProcessorGraph()->getRecordNode()->registerSpikeSource(processor);
-		}
-
-		int addSpikeElectrode(const SpikeChannel* elec)
-		{
-			return getProcessorGraph()->getRecordNode()->addSpikeElectrode(elec);
-		}
-		*/
-
-	};
-
-	const char* getApplicationResource(const char* name, int& size)
-	{
-		return BinaryData::getNamedResource(name, size);
-	}
-
-	File getDefaultUserSaveDirectory()
-	{
+File getDefaultUserSaveDirectory()
+{
 #if defined(__APPLE__)
-    	const File dir = File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Open Ephys");
+    const File dir = File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("Open Ephys");
 #elif _WIN32
-    	const File dir = File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Open Ephys");
+    const File dir = File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("Open Ephys");
 #else
-    	const File dir = File::getSpecialLocation(File::userHomeDirectory).getChildFile("open-ephys");
+    const File dir = File::getSpecialLocation (File::userHomeDirectory).getChildFile ("open-ephys");
 #endif
-		if (!dir.isDirectory()) {
-			dir.createDirectory();
-		}
-		return std::move(dir);
-	}
+    if (! dir.isDirectory())
+    {
+        dir.createDirectory();
+    }
+    return std::move (dir);
+}
 
-	File getSavedStateDirectory() {
+File getSavedStateDirectory()
+{
 #if defined(__APPLE__)
-    	File dir = File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Application Support/open-ephys");
+    File dir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("Application Support/open-ephys");
 #elif _WIN32
-    	String appDir = File::getSpecialLocation(File::currentApplicationFile).getFullPathName();
-		File dir;
-		if(appDir.contains("plugin-GUI\\Build\\"))
-			dir = File::getSpecialLocation(File::currentApplicationFile).getParentDirectory();
-		else
-			dir = File::getSpecialLocation(File::commonApplicationDataDirectory).getChildFile("Open Ephys");
+    String appDir = File::getSpecialLocation (File::currentApplicationFile).getFullPathName();
+    File dir;
+    if (appDir.contains ("plugin-GUI\\Build\\"))
+        dir = File::getSpecialLocation (File::currentApplicationFile).getParentDirectory();
+    else
+        dir = File::getSpecialLocation (File::windowsLocalAppData).getChildFile ("Open Ephys");
 #else
-		String appDir = File::getSpecialLocation(File::currentApplicationFile).getFullPathName();
-		File dir;
-		if(appDir.contains("plugin-GUI/Build/"))
-			dir = File::getSpecialLocation(File::currentApplicationFile).getParentDirectory();
-		else
-			dir = File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile(".open-ephys");;
+    String appDir = File::getSpecialLocation (File::currentApplicationFile).getFullPathName();
+    File dir;
+    if (appDir.contains ("plugin-GUI/Build/"))
+        dir = File::getSpecialLocation (File::currentApplicationFile).getParentDirectory();
+    else
+        dir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("open-ephys");
 #endif
-		if (!dir.isDirectory()) {
-			dir.createDirectory();
-		}
-    	return std::move(dir);
-	}
+    if (! dir.isDirectory())
+    {
+        dir.createDirectory();
+    }
+    return std::move (dir);
+}
 
-	String getGUIVersion()
-	{
+String getGUIVersion()
+{
 #define XSTR_DEF(s) #s
-#define STR_DEF(s) XSTR_DEF(s)
-		return STR_DEF(JUCE_APP_VERSION);
-	}
-};
+#define STR_DEF(s) XSTR_DEF (s)
+    return STR_DEF (JUCE_APP_VERSION);
+}
+
+UndoManager* getUndoManager()
+{
+    return getProcessorGraph()->getUndoManager();
+}
+
+PopupManager* getPopupManager()
+{
+    return getUIComponent()->getPopupManager();
+}
+
+namespace PluginInstaller
+{
+    bool installPlugin (String plugin, String version)
+    {
+        getUIComponent()->getPluginInstaller()->installPluginAndDependency (plugin, version);
+
+        return true;
+    }
+} // namespace PluginInstaller
+
+}; // namespace CoreServices

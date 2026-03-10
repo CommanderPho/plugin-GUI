@@ -1,8 +1,8 @@
 /*
-    -----------------------------------------------------------------
+    ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -24,17 +24,19 @@
 #ifndef __MESSAGECENTER_H_2695FC38__
 #define __MESSAGECENTER_H_2695FC38__
 
-
 #include "../../../JuceLibraryCode/JuceHeader.h"
+#include "../../TestableExport.h"
+#include <queue>
 #include <stdio.h>
 
 #include "../GenericProcessor/GenericProcessor.h"
-
-class MessageCenterEditor;
+#include "MessageCenterEditor.h"
 
 /**
 
   Allows the application to display messages to the user.
+
+  Also distributes broadcast messages to all plugins in the signal chain.
 
   The MessageCenter is located along the bottom left of the application window.
 
@@ -42,54 +44,90 @@ class MessageCenterEditor;
 
 */
 
-class MessageCenter : public GenericProcessor
+class TESTABLE MessageCenter : public GenericProcessor,
+                               public ActionListener
 
 {
 public:
+    /** Constructor */
     MessageCenter();
-    ~MessageCenter();
+
+    /** Destructor */
+    ~MessageCenter() {}
 
     /** Handle incoming data and decide which files and events to write to disk. */
-    void process(AudioSampleBuffer& buffer) override;
+    void process (AudioBuffer<float>& buffer) override;
 
     /** Called when new events arrive. */
-    void setParameter(int parameterIndex, float newValue) override;
+    void setParameter (int parameterIndex, float newValue) override;
 
     /** Creates the MessageCenterEditor (located in the UI component). */
     AudioProcessorEditor* createEditor() override;
 
+    /** Enables the "send" button */
+    bool startAcquisition() override;
+
+    /** Disables the "send" button */
+    bool stopAcquisition() override;
+
+    /** Returns a pointer to the Message Center event channel*/
+    const EventChannel* getMessageChannel();
+
+    /** Returns a pointer to the Message Center DataStream*/
+    DataStream* getMessageStream();
+
+    /** Creates the Message Center event channel*/
+    void addSpecialProcessorChannels();
+
+    /** Called when a new message is received. */
+    void actionListenerCallback (const String& message);
+
+    /** Sends a broadcast message to all processors */
+    void broadcastMessage (const String& msg);
+
+    /** Sends a broadcast message to all processors for a specified system time */
+    void broadcastMessage (const String& msg, const int64 systemTimeMilliseconds);
+
+    /** Sends a broadcast message and adds it to the editor */
+    void addOutgoingMessage (const String& msg, const int64 systemTimeMilliseconds);
+
+    /** Saves a message for later use */
+    void addSavedMessage (const String& msg);
+
+    /** Clears all saved messages */
+    void clearSavedMessages();
+
+    /** Returns messages that have been sent previously */
+    Array<String>& getSavedMessages();
+
+    /** Stores saved messages in settings file */
+    void saveStateToXml (XmlElement* xml);
+
+    /** Loads saved messages from settings file */
+    void loadStateFromXml (XmlElement* xml);
+
+private:
     /** A pointer to the Message Center editor. */
     ScopedPointer<MessageCenterEditor> messageCenterEditor;
 
-    const EventChannel* getMessageChannel();
-
-    bool enable() override;
-    bool disable() override;
-
-    void startRecording() override
+    /** Holds a message string, plus the system time at
+    which the message was created */
+    struct Message
     {
-        isRecording = true;
-        needsToSendTimestampMessage = true;
-    }
-    void stopRecording() override
-    {
-        isRecording = false;
-        needsToSendTimestampMessage = false;
-    }
+        String message;
+        int64 systemTimeMilliseconds;
+    };
 
-	void addSpecialProcessorChannels();
-private:
+    /** Holds incoming messages */
+    std::queue<Message> messageQueue;
 
     bool newEventAvailable;
-    bool isRecording;
-    bool needsToSendTimestampMessage;
 
     ScopedPointer<EventChannel> eventChannel;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MessageCenter);
+    Array<String> savedMessages;
 
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MessageCenter);
 };
 
-
-
-#endif  // __MESSAGECENTER_H_2695FC38__
+#endif // __MESSAGECENTER_H_2695FC38__

@@ -1,36 +1,47 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-#ifndef JUCE_DRAWABLEIMAGE_H_INCLUDED
-#define JUCE_DRAWABLEIMAGE_H_INCLUDED
-
+namespace juce
+{
 
 //==============================================================================
 /**
     A drawable object which is a bitmap image.
 
     @see Drawable
+
+    @tags{GUI}
 */
 class JUCE_API  DrawableImage  : public Drawable
 {
@@ -39,8 +50,11 @@ public:
     DrawableImage();
     DrawableImage (const DrawableImage&);
 
+    /** Sets the image that this drawable will render. */
+    explicit DrawableImage (const Image& imageToUse);
+
     /** Destructor. */
-    ~DrawableImage();
+    ~DrawableImage() override;
 
     //==============================================================================
     /** Sets the image that this drawable will render. */
@@ -70,13 +84,16 @@ public:
     Colour getOverlayColour() const noexcept                    { return overlayColour; }
 
     /** Sets the bounding box within which the image should be displayed. */
-    void setBoundingBox (const RelativeParallelogram& newBounds);
+    void setBoundingBox (Parallelogram<float> newBounds);
+
+    /** Sets the bounding box within which the image should be displayed. */
+    void setBoundingBox (Rectangle<float> newBounds);
 
     /** Returns the position to which the image's top-left corner should be remapped in the target
         coordinate space when rendering this object.
         @see setTransform
     */
-    const RelativeParallelogram& getBoundingBox() const noexcept        { return bounds; }
+    Parallelogram<float> getBoundingBox() const noexcept        { return bounds; }
 
     //==============================================================================
     /** @internal */
@@ -84,55 +101,26 @@ public:
     /** @internal */
     bool hitTest (int x, int y) override;
     /** @internal */
-    Drawable* createCopy() const override;
+    std::unique_ptr<Drawable> createCopy() const override;
     /** @internal */
     Rectangle<float> getDrawableBounds() const override;
     /** @internal */
-    void refreshFromValueTree (const ValueTree& tree, ComponentBuilder&);
+    Path getOutlineAsPath() const override;
     /** @internal */
-    ValueTree createValueTree (ComponentBuilder::ImageProvider*) const override;
-    /** @internal */
-    static const Identifier valueTreeType;
-
-    //==============================================================================
-    /** Internally-used class for wrapping a DrawableImage's state into a ValueTree. */
-    class ValueTreeWrapper   : public Drawable::ValueTreeWrapperBase
-    {
-    public:
-        ValueTreeWrapper (const ValueTree& state);
-
-        var getImageIdentifier() const;
-        void setImageIdentifier (const var&, UndoManager*);
-        Value getImageIdentifierValue (UndoManager*);
-
-        float getOpacity() const;
-        void setOpacity (float newOpacity, UndoManager*);
-        Value getOpacityValue (UndoManager*);
-
-        Colour getOverlayColour() const;
-        void setOverlayColour (Colour newColour, UndoManager*);
-        Value getOverlayColourValue (UndoManager*);
-
-        RelativeParallelogram getBoundingBox() const;
-        void setBoundingBox (const RelativeParallelogram&, UndoManager*);
-
-        static const Identifier opacity, overlay, image, topLeft, topRight, bottomLeft;
-    };
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override;
 
 private:
     //==============================================================================
-    Image image;
-    float opacity;
-    Colour overlayColour;
-    RelativeParallelogram bounds;
+    bool setImageInternal (const Image&);
 
-    friend class Drawable::Positioner<DrawableImage>;
-    bool registerCoordinates (RelativeCoordinatePositionerBase&);
-    void recalculateCoordinates (Expression::Scope*);
+    //==============================================================================
+    Image image;
+    float opacity = 1.0f;
+    Colour overlayColour { 0 };
+    Parallelogram<float> bounds;
 
     DrawableImage& operator= (const DrawableImage&);
     JUCE_LEAK_DETECTOR (DrawableImage)
 };
 
-
-#endif   // JUCE_DRAWABLEIMAGE_H_INCLUDED
+} // namespace juce

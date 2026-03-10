@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -23,28 +23,21 @@
 
 #include "VisualizerEditor.h"
 #include "../../AccessClass.h"
-#include "../../UI/UIComponent.h"
 #include "../../UI/DataViewport.h"
+#include "../../UI/UIComponent.h"
 
 #include "../../Utils/Utils.h"
-
 
 SelectorButton::SelectorButton (const String& buttonName)
     : Button (buttonName)
 {
     setClickingTogglesState (true);
 
-    if (getName().equalsIgnoreCase ("window"))
-        setTooltip ("Open this visualizer in its own window");
+    if (getName().contains ("Window"))
+        setTooltip ("Open visualizer in its own window");
     else
-        setTooltip ("Open this visualizer in a tab");
+        setTooltip ("Open visualizer in a tab");
 }
-
-
-SelectorButton::~SelectorButton()
-{
-}
-
 
 void SelectorButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
@@ -56,266 +49,235 @@ void SelectorButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDo
     if (isMouseOver)
         g.setColour (Colours::yellow);
 
-
-    if (getName().equalsIgnoreCase ("window"))
+    if (getName().contains ("Window"))
     {
         // window icon
-        g.drawRect(0,0,getWidth(),getHeight(),1.0);
-        g.fillRect(0,0,getWidth(),3.0);
+        g.drawRect (0, 0, getWidth(), getHeight(), 1.0);
+        g.fillRect (0, 0, getWidth(), 3.0);
     }
     else
     {
         // tab icon
-        g.drawVerticalLine(5,0,getHeight());
-        g.fillRoundedRectangle(5,2,4,getHeight()-4,4.0f);
-        g.fillRect(5,2,4,getHeight()-4);
+        g.drawVerticalLine (5, 0, getHeight());
+        g.fillRoundedRectangle (5, 2, 4, getHeight() - 4, 4.0f);
+        g.fillRect (5, 2, 4, getHeight() - 4);
     }
-
 }
-
 
 bool SelectorButton::isOpenWindowButton() const
 {
-    return getName().equalsIgnoreCase ("window");
+    return getName().contains ("Window");
 }
-
 
 bool SelectorButton::isOpenTabButton() const
 {
     return ! isOpenWindowButton();
 }
 
-
-VisualizerEditor::VisualizerEditor (GenericProcessor* parentNode, int width, bool useDefaultParameterEditors)
-    : GenericEditor (parentNode, useDefaultParameterEditors)
-    , dataWindow    (nullptr)
-    , canvas        (nullptr)
-    , tabText       ("Tab")
-    , isPlaying     (false)
-    , tabIndex      (-1)
+VisualizerEditor::VisualizerEditor (GenericProcessor* parentNode, String tabText, int desiredWidth_)
+    : GenericEditor (parentNode), dataWindow (nullptr), canvas (nullptr), tabText (tabText), dataWindowButtonListener (this)
 {
-    desiredWidth = width;
+    desiredWidth = desiredWidth_;
 
     initializeSelectors();
 }
-
-
-VisualizerEditor::VisualizerEditor (GenericProcessor* parentNode, bool useDefaultParameterEditors)
-    : GenericEditor (parentNode, useDefaultParameterEditors)
-    , dataWindow    (nullptr)
-    , canvas        (nullptr)
-    , isPlaying     (false)
-    , tabIndex      (-1)
-{
-    desiredWidth = 180;
-    initializeSelectors();
-}
-
 
 void VisualizerEditor::initializeSelectors()
 {
-    windowSelector = new SelectorButton ("window");
+    windowSelector = std::make_unique<SelectorButton> (getNameAndId() + " Visualizer Window Button");
     windowSelector->setBounds (desiredWidth - 40, 7, 14, 10);
     windowSelector->setToggleState (false, dontSendNotification);
-    windowSelector->addListener (this);
-    addAndMakeVisible (windowSelector);
+    windowSelector->addListener (&dataWindowButtonListener);
+    addAndMakeVisible (windowSelector.get());
 
-    tabSelector = new SelectorButton ("tab");
+    tabSelector = std::make_unique<SelectorButton> (getNameAndId() + " Visualizer Tab Button");
     tabSelector->setToggleState (false, dontSendNotification);
     tabSelector->setBounds (desiredWidth - 20, 7, 15, 10);
-    tabSelector->addListener (this);
-    addAndMakeVisible(tabSelector);
+    tabSelector->addListener (&dataWindowButtonListener);
+    addAndMakeVisible (tabSelector.get());
 }
-
 
 VisualizerEditor::~VisualizerEditor()
 {
-    if (tabIndex > -1)
+    if (isOpenInTab)
     {
-        AccessClass::getDataViewport()->destroyTab (tabIndex);
+        AccessClass::getDataViewport()->removeTab (nodeId, false);
     }
+
     if (dataWindow != nullptr)
         dataWindow->removeListener (this);
-
-    deleteAllChildren();
 }
-
 
 void VisualizerEditor::resized()
 {
     GenericEditor::resized();
 
-    windowSelector->setBounds   (desiredWidth - 40, 7, 14, 10);
-    tabSelector->setBounds      (desiredWidth - 20, 7, 15, 10);
+    windowSelector->setBounds (getTotalWidth() - 40, 7, 14, 10);
+    tabSelector->setBounds (getTotalWidth() - 20, 7, 15, 10);
 }
-
-
-// All additional buttons inside the VisualizerEditor should use this instead of buttonClicked()
-void VisualizerEditor::buttonEvent (Button* button) {}
-
 
 void VisualizerEditor::enable()
 {
-    LOGD("   Enabling VisualizerEditor");
-    if (canvas != 0)
+    if (canvas != nullptr)
         canvas->beginAnimation();
-
-    isPlaying = true;
 }
-
 
 void VisualizerEditor::disable()
 {
-    if (canvas != 0)
+    if (canvas != nullptr)
         canvas->endAnimation();
-
-    isPlaying = false;
 }
-
 
 void VisualizerEditor::updateVisualizer()
 {
-    if (canvas != 0)
+    if (canvas != nullptr)
         canvas->update();
 }
-
-
-void VisualizerEditor::windowClosed()
-{
-}
-
 
 void VisualizerEditor::editorWasClicked()
 {
-    if (tabIndex > -1)
+    if (isOpenInTab)
     {
-        LOGD("Setting tab index to ", tabIndex);
-        AccessClass::getDataViewport()->selectTab (tabIndex);
+        LOGD ("Setting tab index to ", nodeId);
+        AccessClass::getDataViewport()->selectTab (nodeId);
     }
+
+    if (dataWindow && windowSelector->getToggleState())
+        dataWindow->toFront (true);
 }
 
-
-// This method is used to open the visualizer in a tab or window; do not use for sub-classes of VisualizerEditor
-// Use VisualizerEditor::buttonEvent instead
-void VisualizerEditor::buttonClicked (Button* button)
+void VisualizerEditor::ButtonResponder::buttonClicked (Button* button)
 {
-
-    // To handle default buttons, like the Channel Selector Drawer.
-    GenericEditor::buttonClicked (button);
-
     // Handle the buttons to open the canvas in a tab or window
-    if (canvas == nullptr)
-    {
-        canvas = createNewCanvas();
-        //TODO: Temporary hack to prevent canvas-less interface from crashing GUI on button clicks...
-        if (canvas == nullptr)
-        {
-            return;
-        }
-        canvas->update();
+    editor->checkForCanvas();
 
-        if (isPlaying)
-            canvas->beginAnimation();
-    }
-
-    if (button == windowSelector)
+    if (button == editor->windowSelector.get())
     {
-        if (tabSelector->getToggleState() && windowSelector->getToggleState())
+        if (editor->tabSelector->getToggleState())
         {
-            tabSelector->setToggleState (false, dontSendNotification);
-            // AccessClass::getDataViewport()->destroyTab(tabIndex);
-            // tabIndex = -1;
-            removeTab (tabIndex);
+            editor->removeTab();
         }
 
-        if (dataWindow == nullptr) // have we created a window already?
+        if (editor->dataWindow == nullptr) // have we created a window already?
         {
-            makeNewWindow();
+            editor->makeNewWindow();
 
-            dataWindow->setContentNonOwned (canvas, false);
-            dataWindow->setVisible (true);
-            // enable windowClosed() callback
-            dataWindow->addListener (this);
-            //canvas->refreshState();
+            editor->dataWindow->setContentNonOwned (editor->canvas.get(), true);
+            editor->dataWindow->setVisible (true);
+            editor->dataWindow->toFront (true);
+            editor->dataWindow->addListener (editor);
         }
         else
         {
-            dataWindow->setVisible (windowSelector->getToggleState());
-
-            if (windowSelector->getToggleState())
+            if (editor->windowSelector->getToggleState())
             {
-                dataWindow->setContentNonOwned (canvas, false);
-                canvas->setBounds (0, 0, canvas->getParentWidth(), canvas->getParentHeight());
-                //  canvas->refreshState();
+                editor->dataWindow->setContentNonOwned (editor->canvas.get(), true);
+                editor->dataWindow->setVisible (true);
+                editor->dataWindow->toFront (true);
+                // editor->canvas->setBounds (0, 0, editor->canvas->getParentWidth(), editor->canvas->getParentHeight());
             }
             else
             {
-                dataWindow->setContentNonOwned (0, false);
+                editor->dataWindow->setContentNonOwned (0, false);
+                editor->dataWindow->setVisible (false);
             }
         }
-    }
-    else if (button == tabSelector)
-    {
-        if (tabSelector->getToggleState() && tabIndex < 0)
+
+#if JUCE_WINDOWS
+        // Set the rendering engine for the window
+        if (editor->dataWindow->isVisible())
         {
-            if (windowSelector->getToggleState())
+            auto editorPeer = editor->getPeer();
+            if (auto peer = editor->dataWindow->getPeer())
             {
-                dataWindow->setContentNonOwned (0, false);
-                windowSelector->setToggleState (false, dontSendNotification);
-                dataWindow->setVisible (false);
+                if (editorPeer)
+                    peer->setCurrentRenderingEngine (editorPeer->getCurrentRenderingEngine());
+            }
+        }
+#endif
+    }
+    else if (button == editor->tabSelector.get())
+    {
+        LOGD ("VisualizerEditor tab button clicked.");
+
+        if (! editor->isOpenInTab)
+        {
+            if (editor->windowSelector->getToggleState())
+            {
+                LOGD ("VisualizerEditor closing window.");
+                editor->dataWindow->setContentNonOwned (0, false);
+                editor->windowSelector->setToggleState (false, dontSendNotification);
+                editor->dataWindow->setVisible (false);
             }
 
-            // tabIndex = AccessClass::getDataViewport()->addTabToDataViewport(tabText, canvas, this);
-            addTab (tabText, canvas);
+            LOGD ("VisualizerEditor adding tab.");
+            editor->addTab();
         }
-        else if (! tabSelector->getToggleState() && tabIndex > -1)
+        else
         {
-            removeTab (tabIndex);
+            editor->removeTab();
         }
     }
-
- 
 }
 
+void VisualizerEditor::checkForCanvas()
+{
+    if (canvas == nullptr)
+    {
+        canvas.reset (createNewCanvas());
 
-void VisualizerEditor::saveCustomParameters (XmlElement* xml)
+        // Prevents canvas-less interface from crashing GUI on button clicks...
+        if (canvas == nullptr)
+        {
+            LOGD ("Unable to create ", getName(), " canvas.");
+            return;
+        }
+
+        canvas->update();
+
+        if (acquisitionIsActive)
+            canvas->beginAnimation();
+    }
+}
+
+void VisualizerEditor::saveCustomParametersToXml (XmlElement* xml)
 {
     xml->setAttribute ("Type", "Visualizer");
+    xml->setAttribute ("tabText", tabText);
 
     XmlElement* tabButtonState = xml->createNewChildElement (EDITOR_TAG_TAB);
-    tabButtonState->setAttribute ("Active",tabSelector->getToggleState());
+    tabButtonState->setAttribute ("Active", tabSelector->getToggleState());
 
     XmlElement* windowButtonState = xml->createNewChildElement (EDITOR_TAG_WINDOW);
-    windowButtonState->setAttribute ("Active",windowSelector->getToggleState());
+    windowButtonState->setAttribute ("Active", windowSelector->getToggleState());
 
     if (dataWindow != nullptr)
     {
-        windowButtonState->setAttribute ("x",       dataWindow->getX());
-        windowButtonState->setAttribute ("y",       dataWindow->getY());
-        windowButtonState->setAttribute ("width",   dataWindow->getWidth());
-        windowButtonState->setAttribute ("height",  dataWindow->getHeight());
+        windowButtonState->setAttribute ("x", dataWindow->getX());
+        windowButtonState->setAttribute ("y", dataWindow->getY());
+        windowButtonState->setAttribute ("width", dataWindow->getWidth());
+        windowButtonState->setAttribute ("height", dataWindow->getHeight());
     }
+
+    saveVisualizerEditorParameters (xml);
 
     if (canvas != nullptr)
     {
-        canvas->saveVisualizerParameters (xml);
+        canvas->saveToXml (xml);
     }
     else
     {
-        tabSelector->setToggleState(true, sendNotification);
-        canvas->saveVisualizerParameters(xml);
-        tabSelector->setToggleState(false, sendNotification);
+        // if canvas was never created, we don't need to save custom parameters
     }
-
 }
 
-
-void VisualizerEditor::loadCustomParameters (XmlElement* xml)
+void VisualizerEditor::loadCustomParametersFromXml (XmlElement* xml)
 {
-
     bool canvasHidden = false;
 
-    forEachXmlChildElement (*xml, xmlNode)
+    tabText = xml->getStringAttribute ("tabText", tabText);
+
+    for (auto* xmlNode : xml->getChildIterator())
     {
         if (xmlNode->hasTagName (EDITOR_TAG_TAB))
         {
@@ -323,7 +285,18 @@ void VisualizerEditor::loadCustomParameters (XmlElement* xml)
 
             if (tabState)
             {
-                tabSelector->setToggleState(true, sendNotification);
+                /* NB: DataViewport::loadStateFromXml() will call addTab() for us 
+                   to maintain tab configuration
+                */
+                checkForCanvas();
+
+                // If tab is already open, remove and re-add the tab to update its text
+                if (isOpenInTab)
+                {
+                    removeTab();
+                    addTab();
+                }
+
                 break;
             }
         }
@@ -350,26 +323,28 @@ void VisualizerEditor::loadCustomParameters (XmlElement* xml)
         }
     }
 
+    loadVisualizerEditorParameters (xml);
+
     if (canvasHidden)
     {
         //Canvas is created on button callback, so open/close tab to simulate a hidden canvas
-        tabSelector->setToggleState(true, sendNotification);
-        canvas->loadVisualizerParameters(xml);
-        tabSelector->setToggleState(false, sendNotification);
+        tabSelector->setToggleState (true, sendNotification);
+        if (canvas != nullptr)
+            canvas->loadFromXml (xml);
+        tabSelector->setToggleState (false, sendNotification);
     }
     else if (canvas != nullptr)
     {
-        canvas->loadVisualizerParameters (xml);
+        canvas->loadFromXml (xml);
     }
-
 }
-
 
 void VisualizerEditor::makeNewWindow()
 {
-    dataWindow = new DataWindow (windowSelector, tabText);
+    dataWindow = std::make_unique<DataWindow> (windowSelector.get(), tabText);
+    dataWindow->setLookAndFeel (&getLookAndFeel());
+    dataWindow->setBackgroundColour (findColour (ThemeColours::windowBackground));
 }
-
 
 /* static method */
 void VisualizerEditor::addWindowListener (DataWindow* dataWindowToUse, DataWindow::Listener* newListener)
@@ -378,7 +353,6 @@ void VisualizerEditor::addWindowListener (DataWindow* dataWindowToUse, DataWindo
         dataWindowToUse->addListener (newListener);
 }
 
-
 /* static method */
 void VisualizerEditor::removeWindowListener (DataWindow* dataWindowToUse, DataWindow::Listener* oldListener)
 {
@@ -386,40 +360,37 @@ void VisualizerEditor::removeWindowListener (DataWindow* dataWindowToUse, DataWi
         dataWindowToUse->removeListener (oldListener);
 }
 
-
 Component* VisualizerEditor::getActiveTabContentComponent() const
 {
-    return AccessClass::getDataViewport()->getCurrentContentComponent();
+    return AccessClass::getDataViewport()->getActiveTabContentComponent();
 }
 
-
-void VisualizerEditor::setActiveTabId (int tindex)
+void VisualizerEditor::removeTab()
 {
-    AccessClass::getDataViewport()->selectTab (tindex);
+    //std::cout << "Removing tab for " << nodeId << std::endl;
+    AccessClass::getDataViewport()->removeTab (nodeId);
 }
 
-
-void VisualizerEditor::removeTab (int tindex)
+void VisualizerEditor::tabWasClosed()
 {
-    AccessClass::getDataViewport()->destroyTab (tindex);
-    tabIndex = -1;
+    tabSelector->setToggleState (false, dontSendNotification);
+
+    isOpenInTab = false;
 }
 
-
-int VisualizerEditor::addTab (String textOfTab, Visualizer* contentComponent)
+void VisualizerEditor::addTab()
 {
-    tabText  = textOfTab;
-    tabIndex = AccessClass::getDataViewport()->addTabToDataViewport (textOfTab, contentComponent, this);
+    if (isOpenInTab)
+        return;
 
-    return tabIndex;
-}
+    LOGD ("CREATING CANVAS");
+    checkForCanvas();
 
+    LOGD ("ADDING TAB");
+    AccessClass::getDataViewport()->addTab (tabText, canvas.get(), nodeId);
 
-void VisualizerEditor::saveVisualizerParameters (XmlElement* xml)
-{
-}
+    if (! tabSelector->getToggleState())
+        tabSelector->setToggleState (true, dontSendNotification);
 
-
-void VisualizerEditor::loadVisualizerParameters (XmlElement* xml)
-{
+    isOpenInTab = true;
 }

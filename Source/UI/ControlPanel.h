@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -25,15 +25,74 @@
 #define __CONTROLPANEL_H_AD81E528__
 
 #include "../../JuceLibraryCode/JuceHeader.h"
+#include "../AccessClass.h"
 #include "../Audio/AudioComponent.h"
 #include "../Processors/AudioNode/AudioEditor.h"
-#include "../Processors/ProcessorGraph/ProcessorGraph.h"
-#include "../Processors/RecordNode/RecordNode.h"
-#include "../Processors/RecordNode/RecordEngine.h"
-#include "LookAndFeel/CustomLookAndFeel.h"
-#include "../AccessClass.h"
 #include "../Processors/Editors/GenericEditor.h" // for UtilityButton
+#include "../Processors/ProcessorGraph/ProcessorGraph.h"
+#include "../Processors/RecordNode/RecordEngine.h"
+#include "../Processors/RecordNode/RecordNode.h"
+#include "../TestableExport.h"
+#include "CustomArrowButton.h"
+#include "FilenameConfigWindow.h"
+#include "LookAndFeel/CustomLookAndFeel.h"
 #include <queue>
+
+/**
+
+    Triggers a new directory to be created at the start of each recording
+
+*/
+class NewDirectoryButton : public Button
+{
+public:
+    /** Constructor */
+    NewDirectoryButton();
+
+    /** Destructor */
+    ~NewDirectoryButton() {}
+
+    void paintButton (Graphics& g, bool isMouseOver, bool isButtonDown) override;
+
+private:
+    std::unique_ptr<Drawable> newDirectoryIcon;
+};
+
+/**
+
+    Locks the new directory button to force new directories for each recording.
+
+*/
+class ForceNewDirectoryButton : public Button
+{
+public:
+    /** Constructor */
+    ForceNewDirectoryButton();
+
+    /** Destructor */
+    ~ForceNewDirectoryButton() {}
+
+    void paintButton (Graphics& g, bool isMouseOver, bool isButtonDown) override;
+
+private:
+    std::unique_ptr<Drawable> forceNewDirectoryIcon;
+};
+
+/** 
+
+    Allows the user to specify custom file names,
+    instead of always using the auto-generated date string
+
+*/
+class FilenameEditorButton : public TextButton
+{
+public:
+    /** Constructor */
+    FilenameEditorButton();
+
+    /** Destructor */
+    ~FilenameEditorButton() {}
+};
 
 /**
 
@@ -49,13 +108,17 @@
   @see ControlPanel, ProcessorGraph
 
 */
-
-
 class PlayButton : public DrawableButton
 {
 public:
+    /** Constructor*/
     PlayButton();
-    ~PlayButton();
+
+    /** Destructor*/
+    ~PlayButton() {}
+
+    /** Re-makes images with new colours */
+    void updateImages (bool acquisitionIsActive);
 };
 
 /**
@@ -76,8 +139,14 @@ public:
 class RecordButton : public DrawableButton
 {
 public:
+    /** Constructor*/
     RecordButton();
-    ~RecordButton();
+
+    /** Destructor*/
+    ~RecordButton() {}
+
+    /** Re-makes images with new colours */
+    void updateImages (bool recordingIsActive);
 };
 
 /**
@@ -96,26 +165,28 @@ public:
 
 */
 
-class CPUMeter : public Label
+class CPUMeter : public Component,
+                 public SettableTooltipClient
 {
 public:
+    /** Constructor*/
     CPUMeter();
-    ~CPUMeter();
+
+    /** Destructor*/
+    ~CPUMeter() {}
 
     /** Updates the load level displayed by the CPUMeter. Called by
          the ControlPanel. */
-    void updateCPU(float usage);
+    void updateCPU (float usage);
 
     /** Draws the CPUMeter. */
-    void paint(Graphics& g);
+    void paint (Graphics& g);
 
 private:
-
-    Font font;
-
+    FontOptions font;
     float cpu;
-    float lastCpu;
 
+    void mouseUp (const MouseEvent& e) override;
 };
 
 /**
@@ -131,25 +202,28 @@ private:
 
 */
 
-class DiskSpaceMeter : public Component, public SettableTooltipClient
+class DiskSpaceMeter : public Component,
+                       public SettableTooltipClient
 {
 public:
+    /** Constructor*/
     DiskSpaceMeter();
-    ~DiskSpaceMeter();
+
+    /** Destructor*/
+    ~DiskSpaceMeter() {}
 
     /** Updates the free disk space displayed by the DiskSpaceMeter. Called by
     	the ControlPanel. */
-    void updateDiskSpace(float percent);
+    void updateDiskSpace (float percent);
 
     /** Draws the DiskSpaceMeter. */
-    void paint(Graphics& g);
+    void paint (Graphics& g);
 
 private:
-
-    Font font;
-
+    FontOptions font;
     float diskFree;
 
+    void mouseUp (const MouseEvent& e) override;
 };
 
 /**
@@ -171,8 +245,23 @@ private:
 class Clock : public Component
 {
 public:
+    enum Mode
+    {
+        DEFAULT,
+        HHMMSS
+    };
+
+    enum ReferenceTime
+    {
+        CUMULATIVE,
+        ACQUISITION_START
+    };
+
+    /** Constructor*/
     Clock();
-    ~Clock();
+
+    /** Destructor*/
+    ~Clock() {}
 
     /** Starts the acquisition (yellow) clock.*/
     void start();
@@ -187,73 +276,49 @@ public:
     void stopRecording();
 
     /** Sets the cumulative recording time to zero.*/
-    void resetRecordTime();
+    void resetRecordingTime();
+
+    /** Sets the cumulative acquisition time to zero.*/
+    void resetAcquisitionTime();
+
+    /** Gets the current recording time */
+    int64 getRecordingTime() const;
 
     /** Renders the clock.*/
-    void paint(Graphics& g);
+    void paint (Graphics& g);
+
+    /** Sets the clock mode*/
+    void setMode (Mode m);
+
+    /** Gets the clock mode*/
+    Mode getMode() { return mode; }
+
+    /** Sets the clock reference time*/
+    void setReferenceTime (ReferenceTime t);
+
+    /** Gets the clock reference time */
+    ReferenceTime getReferenceTime() { return referenceTime; }
+
+    /** Responds to right clicks*/
+    void mouseDown (const MouseEvent& e);
 
 private:
-
     /** Draws the current time.*/
-    void drawTime(Graphics& g);
+    void drawTime (Graphics& g);
 
     int64 lastTime;
 
-    int64 totalTime;
-    int64 totalRecordTime;
+    int64 totalTime = 0;
+    int64 totalRecordingTime = 0;
+    int64 latestAcquisitionTime = 0;
 
-    bool isRunning;
-    bool isRecording;
+    bool isRunning = false;
+    bool isRecording = false;
 
-    Font clockFont;
+    FontOptions clockFont;
 
-};
-
-/**
-
-  Used to show and hide the file browser within the ControlPanel.
-
-  The ControlPanel contains a JUCE FilenameComponent used to change the
-  data directory. When not in use, this component can be hidden using
-  the ControlPanelButton.
-
-  @see ControlPanel
-
-*/
-
-class ControlPanelButton : public Component, public SettableTooltipClient
-{
-public:
-    ControlPanelButton(ControlPanel* cp_);
-    ~ControlPanelButton();
-
-    /** Returns the open/closed state of the ControlPanelButton.*/
-    bool isOpen()
-    {
-        return open;
-    }
-
-    /** Toggles the open/closed state of the ControlPanelButton.*/
-    void toggleState();
-
-    /** Sets the open/closed state of the ControlPanelButton.*/
-    void setState(bool);
-
-
-
-    /** Draws the button. */
-    void paint(Graphics& g);
-
-    /** Responds to mouse clicks within the button. */
-    void mouseDown(const MouseEvent& e);
-
-private:
-
-    ControlPanel* cp;
-
-    bool open;
-
-
+    Mode mode = DEFAULT;
+    ReferenceTime referenceTime = CUMULATIVE;
 };
 
 class UtilityButton;
@@ -262,7 +327,7 @@ class UtilityButton;
 
   Provides general application controls along the top of the MainWindow.
 
-  Displays useful information and provides buttons to control acquistion and recording.
+  Displays useful information and provides buttons to control acquisition and recording.
 
   The ControlPanel contains the PlayButton, the RecordButton, the CPUMeter,
   the DiskSpaceMeter, the Clock, the AudioEditor, and a FilenameComponent for switching the
@@ -272,51 +337,43 @@ class UtilityButton;
 
 */
 
-class ControlPanel : public Component,
-    public Button::Listener,
-    public Timer,
-    public Label::Listener,
-    public ComboBox::Listener
+class TESTABLE ControlPanel : public Component,
+                              public Button::Listener,
+                              public Timer,
+                              public Label::Listener,
+                              public ComboBox::Listener,
+                              public ComponentListener,
+                              public FilenameComponentListener
 
 {
 public:
-    ControlPanel(ProcessorGraph* graph, AudioComponent* audio);
+    /** Constructor */
+    ControlPanel (ProcessorGraph* graph, AudioComponent* audio, bool isConsoleApp);
+
+    /** Destructor */
     ~ControlPanel();
 
     /** Disables the callbacks of the ProcessorGraph (used to
         drive data acquisition).*/
     void disableCallbacks();
 
-    /** Returns a pointer to the AudioEditor.*/
-    /*
-    AccessClass* getAudioEditor()
-    {
-        return (AccessClass*) audioEditor;
-    }
-    */
-
     /** Sets whether or not the FilenameComponent is visible.*/
-    void openState(bool isOpen);
+    void openState (bool isOpen);
 
     /** Toggles the visibility of the FilenameComponent.*/
     void toggleState();
-
-    /** Used to manually turn recording on and off.*/
-    void setRecordState(bool isRecording);
-
-    /** Return current recording state.*/
-    bool getRecordingState();
-
-    /** Set recording directory and update FilenameComponent */
-    void setRecordingDirectory(String path);
-
-    File getRecordingDirectory();
 
     /** Return current acquisition state.*/
     bool getAcquisitionState();
 
     /** Used to manually turn recording on and off.*/
-    void setAcquisitionState(bool state);
+    void setAcquisitionState (bool state);
+
+    /** Called to start acquisition*/
+    void startAcquisition (bool startRecording = false);
+
+    /** Called to end acquisition */
+    void stopAcquisition();
 
     /** Returns a boolean that indicates whether or not the FilenameComponet
         is visible. */
@@ -326,110 +383,180 @@ public:
     }
 
     /** Notifies the control panel when the filename is updated */
-    void labelTextChanged(Label*);
+    void labelTextChanged (Label*);
 
-    /** Used by RecordNode to set the filename. */
-    String getTextToPrepend();
+    /** Used to manually turn recording on and off.*/
+    void setRecordingState (bool isRecording, bool force = false);
 
-    /** Used by RecordNode to set the filename. */
-    String getTextToAppend();
+    /** Returns true if recording is active, false otherwise. */
+    bool getRecordingState();
 
-    /** Manually set the text to be prepended to the recording directory */
-    void setPrependText(String text);
+    /** Returns the current time in the recording (in milliseconds) */
+    int64 getRecordingTime() const;
 
-    /** Manually set the text to be appended to the recording directory */
-    void setAppendText(String text);
+    /** Sets the parent recording directory.
 
-    /** Set date text. */
-    void setDateText(String);
+        The parent recording directory is inherited by all subsequent Record Nodes
+        that are placed in the signal chain. Existing Record Nodes will not be
+        affected by this change.
+
+        The actual recording location is determined by three strings:
+
+        <parent_directory>/<directory_name>/Record Node <ID>
+
+        "parent_directory" can be set independently in the Control Panel
+        and individual Record Nodes.
+
+        "directory_name" is generated when recording starts, and is
+        shared by all Record Nodes
+
+        "Record Node <ID>" is based on the processor ID for each Record Node,
+        and can't be changed manually.
+    */
+    void setRecordingParentDirectory (String path);
+
+    /** Returns the current parent recording directory*/
+    File getRecordingParentDirectory();
+
+    /** Gets the base name of the recording directory */
+    String getRecordingDirectoryBaseText();
+
+    /** Sets the base name of the recording directory (overrides the auto-generated text,
+        but not prepend or append text)*/
+    void setRecordingDirectoryBaseText (String text);
+
+    /** Gets the name of the current recording directory (including prepend and append text)
+        Returns an empty string if recording has not been started yet.
+    */
+    String getRecordingDirectoryName();
+
+    /** Will generate a new directory name the next time recording is started*/
+    void createNewRecordingDirectory();
+
+    /** Returns the prepend text used to generate the recording directory name */
+    String getRecordingDirectoryPrependText();
+
+    /** Manually sets the text to be prepended to the recording directory (overrides auto-generated text)*/
+    void setRecordingDirectoryPrependText (String text);
+
+    /** Returns the append text used to generate the recording directory name */
+    String getRecordingDirectoryAppendText();
+
+    /** Manually sets the text to be appended to the recording directory (overrides auto-generated text)*/
+    void setRecordingDirectoryAppendText (String text);
 
     /** Save settings. */
-    void saveStateToXml(XmlElement*);
+    void saveStateToXml (XmlElement*);
 
     /** Load settings. */
-    void loadStateFromXml(XmlElement*);
+    void loadStateFromXml (XmlElement*);
 
-    void handleIncomdingMessages();
+    /** Returns a list of recently used directories for saving data. */
+    Array<String> getRecentlyUsedFilenames();
 
+    /** Sets the list of recently used directories for saving data. */
+    void setRecentlyUsedFilenames (const Array<String>& filenames);
+
+    /** Queries the RecordEnginerManager for available engines when the GUI launches*/
+    void updateRecordEngineList();
+
+    /** Selects a new record engine */
+    void setSelectedRecordEngine (int index);
+
+    /** Returns a list of available engines*/
+    std::vector<RecordEngineManager*> getAvailableRecordEngines();
+
+    /** Returns the name of the currently selected record engine*/
+    String getSelectedRecordEngineId();
+
+    /** Sets the current record engine (will only apply to future Record Nodes) */
+    bool setSelectedRecordEngineId (String id);
+
+    /** Generates the current datetime based on the input formatting string */
+    String generateDatetimeFromFormat (String format);
+
+    /** Updates button colours when colour theme changes */
+    void colourChanged() override;
+
+    /** Returns the play button component */
+    Component* getPlayButton() { return playButton.get(); }
+
+    /** Returns the record button component */
+    Component* getRecordButton() { return recordButton.get(); }
+
+    /** Pointers to owned components */
+    std::unique_ptr<FilenameEditorButton> filenameText;
+    std::unique_ptr<FilenameConfigWindow> filenameConfigWindow;
+    std::unique_ptr<Clock> clock;
+
+private:
     /** Informs the Control Panel that recording has begun.*/
     void startRecording();
 
     /** Informs the Control Panel that recording has stopped.*/
     void stopRecording();
 
-    /** Returns a list of recently used directories for saving data. */
-    StringArray getRecentlyUsedFilenames();
+    /** Generates the next recording directory based on field settings **/
+    String generateFilenameFromFields (bool usePlaceholderText);
 
-    /** Sets the list of recently used directories for saving data. */
-    void setRecentlyUsedFilenames (const StringArray& filenames);
+    /* Called by popup window for editing recording filename fields */
+    void componentBeingDeleted (Component& component) override;
 
-    /** Adds the RecordNode as a listener of the FilenameComponent
-    (so it knows when the data directory has changed).*/
-    void updateChildComponents();
+    /** Draws the control panel background */
+    void paint (Graphics& g) override;
 
-    void updateRecordEngineList();
+    /** Sets sub-component bounds */
+    void resized() override;
 
-    std::vector<RecordEngineManager*> getAvailableRecordEngines();
+    /** Respond to button clicks */
+    void buttonClicked (Button* button) override;
 
-	String getSelectedRecordEngineId();
+    /** Respond to ComboBox changes */
+    void comboBoxChanged (ComboBox* combo) override;
 
-	bool setSelectedRecordEngineId(String id);
+    /** Respond to changes in the FilenameComponent */
+    void filenameComponentChanged (FilenameComponent*) override;
 
-    ScopedPointer<RecordButton> recordButton;
-    ScopedPointer<ComboBox> recordSelector;
-
-private:
-    ScopedPointer<PlayButton> playButton;
-
-    ScopedPointer<Clock> masterClock;
-    ScopedPointer<CPUMeter> cpuMeter;
-    ScopedPointer<DiskSpaceMeter> diskMeter;
-    ScopedPointer<FilenameComponent> filenameComponent;
-    ScopedPointer<UtilityButton> newDirectoryButton;
-    ScopedPointer<ControlPanelButton> cpb;
-
-    ScopedPointer<Label> prependText;
-    ScopedPointer<Label> dateText;
-    ScopedPointer<Label> appendText;
-
-    ProcessorGraph* graph;
-    AudioComponent* audio;
-    AudioEditor* audioEditor;
-
-    void paint(Graphics& g);
-
-    void resized();
-
-    void buttonClicked(Button* button);
-
-    void comboBoxChanged(ComboBox* combo);
-
-    bool initialize;
-
-    void timerCallback();
+    /** Controls timing of meter animations */
+    void timerCallback() override;
 
     /** Updates the values displayed by the CPUMeter and DiskSpaceMeter.*/
     void refreshMeters();
 
-    bool keyPressed(const KeyPress& key);
-
-
-    Font font;
-
-    bool open;
-
-    Path p1, p2;
-
     /** Draws the boundaries around the FilenameComponent.*/
     void createPaths();
 
-    Colour backgroundColour;
-
+    /** Pointers to owned components */
+    std::unique_ptr<PlayButton> playButton;
+    std::unique_ptr<CPUMeter> cpuMeter;
+    std::unique_ptr<DiskSpaceMeter> diskMeter;
+    std::unique_ptr<FilenameComponent> filenameComponent;
+    std::unique_ptr<NewDirectoryButton> newDirectoryButton;
+    std::unique_ptr<ForceNewDirectoryButton> forceNewDirectoryButton;
+    std::unique_ptr<CustomArrowButton> showHideRecordingOptionsButton;
+    std::unique_ptr<RecordButton> recordButton;
+    std::unique_ptr<ComboBox> recordSelector;
+    Array<std::shared_ptr<FilenameFieldComponent>> filenameFields;
     OwnedArray<RecordEngineManager> recordEngines;
-    ScopedPointer<UtilityButton> recordOptionsButton;
-    int lastEngineIndex;
+    std::unique_ptr<UtilityButton> recordOptionsButton;
 
+    /** Pointers to non-owned components */
+    ProcessorGraph* graph;
+    AudioComponent* audio;
+    AudioEditor* audioEditor;
+
+    /** Internal state variables */
+    bool initialize = true;
+    bool isConsoleApp;
+    bool open = false;
+    bool hasRecorded = false;
+    bool forceRecording = false;
+    int lastEngineIndex = -1;
+
+    Path p1, p2;
+
+    String recordingDirectoryName;
+    bool newDirectoryNeeded = true;
 };
 
-
-#endif  // __CONTROLPANEL_H_AD81E528__
+#endif // __CONTROLPANEL_H_AD81E528__

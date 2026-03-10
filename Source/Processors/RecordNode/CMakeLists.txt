@@ -1,15 +1,10 @@
-#Open Ephys GUI direcroty-specific file
-set_property(TARGET open-ephys PROPERTY CXX_STANDARD 17)
+#Open Ephys GUI directory-specific file
 
 #add files in this folder
 add_sources(open-ephys 
 	DataQueue.cpp
 	DataQueue.h
-	EngineConfigWindow.cpp
-	EngineConfigWindow.h
 	EventQueue.h
-	RecordChannelSelector.h
-	RecordChannelSelector.cpp
 	RecordEngine.cpp
 	RecordEngine.h
 	RecordNode.cpp
@@ -18,13 +13,8 @@ add_sources(open-ephys
 	RecordNodeEditor.h
 	RecordThread.cpp
 	RecordThread.h
-	SyncChannelSelector.cpp
-	SyncChannelSelector.h
-	Synchronizer.cpp
-	Synchronizer.h
 )
 
 #add nested directories
 add_subdirectory(BinaryFormat)
-add_subdirectory(OpenEphysFormat)
-add_subdirectory(taskflow)
+add_subdirectory(DiskMonitor)

@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -24,12 +24,9 @@
 #ifndef __ARDUINOOUTPUTEDITOR_H_28EB4CC9__
 #define __ARDUINOOUTPUTEDITOR_H_28EB4CC9__
 
-
-#include <EditorHeaders.h>
 #include "ArduinoOutput.h"
+#include <EditorHeaders.h>
 #include <SerialLib.h>
-
-class ImageIcon;
 
 /**
 
@@ -39,39 +36,18 @@ class ImageIcon;
 
 */
 
-class ArduinoOutputEditor : public GenericEditor,
-                            public ComboBox::Listener
+class ArduinoOutputEditor : public GenericEditor
 
 {
 public:
-    ArduinoOutputEditor(GenericProcessor* parentNode, bool useDefaultParameterEditors);
-    virtual ~ArduinoOutputEditor();
+    /** Constructor*/
+    ArduinoOutputEditor (GenericProcessor* parentNode);
 
-    void receivedEvent();
-
-    ImageIcon* icon;
-
-    void comboBoxChanged(ComboBox* comboBoxThatHasChanged);
-
-    ArduinoOutput* arduino;
-
-    ofSerial serial;
+    /** Destructor*/
+    ~ArduinoOutputEditor() {}
 
 private:
-
-   // ScopedPointer<UtilityButton> triggerButton;
-    ScopedPointer<ComboBox> inputChannelSelector;
-    ScopedPointer<ComboBox> outputChannelSelector;
-    ScopedPointer<ComboBox> gateChannelSelector;
-    ScopedPointer<ComboBox> deviceSelector;
-
-    void timerCallback();
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ArduinoOutputEditor);
-
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ArduinoOutputEditor);
 };
 
-
-
-
-#endif  // __ARDUINOOUTPUTEDITOR_H_28EB4CC9__
+#endif // __ARDUINOOUTPUTEDITOR_H_28EB4CC9__

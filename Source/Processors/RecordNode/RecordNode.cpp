@@ -1,952 +1,1326 @@
+/*
+    ------------------------------------------------------------------
+
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
+
+    ------------------------------------------------------------------
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+*/
+
 #include "RecordNode.h"
 
-#include "../../UI/EditorViewport.h"
-#include "../../UI/ControlPanel.h"
-#include "../../Processors/MessageCenter/MessageCenterEditor.h"
-#include "BinaryFormat/BinaryRecording.h"
-#include "OpenEphysFormat/OriginalRecording.h"
-#include "../../Audio/AudioComponent.h"
 #include "../../AccessClass.h"
+#include "../../Audio/AudioComponent.h"
+#include "../../Processors/MessageCenter/MessageCenterEditor.h"
+#include "../../UI/ControlPanel.h"
+#include "../../UI/EditorViewport.h"
+#include "BinaryFormat/BinaryRecording.h"
+
+#include "../Events/Spike.h"
+#include "../Settings/DataStream.h"
+#include "../Settings/DeviceInfo.h"
 
 using namespace std::chrono;
 
 #define CONTINUOUS_CHANNELS_ON_BY_DEFAULT true
 #define RECEIVED_SOFTWARE_TIME (event.getVelocity() == 136)
 
+bool RecordNode::overrideTimestampWarningShown = false;
+
 EventMonitor::EventMonitor()
-	: receivedEvents(0) {}
+    : receivedEvents (0),
+      receivedSpikes (0),
+      bufferedEvents (0),
+      bufferedSpikes (0)
+{
+}
 
 EventMonitor::~EventMonitor() {}
 
-void EventMonitor::displayStatus()
+void EventMonitor::reset()
 {
-
-	LOGD("-----------Event Monitor---------");
-	LOGD("Received events: ", receivedEvents);
-	LOGD("---------------------------------");
-
+    receivedEvents = 0;
+    receivedSpikes = 0;
+    bufferedEvents = 0;
+    bufferedSpikes = 0;
 }
 
-RecordNode::RecordNode() 
-	: GenericProcessor("Record Node"),
-	newDirectoryNeeded(true),
-	timestamp(0),
-	setFirstBlock(false),
-	numChannels(0),
-	numSamples(0),
-	samplesWritten(0),
-	experimentNumber(0),
-	recordingNumber(0),
-	isRecording(false),
-	hasRecorded(false),
-	settingsNeeded(false),
-	receivedSoftwareTime(false),
-    numSubprocessors(0),
-	isConnectedToMessageCenter(false)
+void EventMonitor::displayStatus()
 {
-	setProcessorType(PROCESSOR_TYPE_RECORD_NODE);
+    LOGD ("Record Node received ", receivedEvents, " total EVENTS and sent ", bufferedEvents, " to the RecordThread");
 
-	//Get the current audio device's buffer size and use as data queue block size
-	AudioDeviceManager& adm = AccessClass::getAudioComponent()->deviceManager;
-	AudioDeviceManager::AudioDeviceSetup ads;
-	adm.getAudioDeviceSetup(ads);
-	int bufferSize = ads.bufferSize;
+    LOGD ("Record Node received ", receivedSpikes, " total SPIKES and sent ", bufferedSpikes, " to the RecordThread");
+}
 
-	//dataQueue = new DataQueue(WRITE_BLOCK_LENGTH, DATA_BUFFER_NBLOCKS);
-	dataQueue = new DataQueue(bufferSize, DATA_BUFFER_NBLOCKS);
-	eventQueue = new EventMsgQueue(EVENT_BUFFER_NEVENTS);
-	spikeQueue = new SpikeMsgQueue(SPIKE_BUFFER_NSPIKES);
+RecordNode::RecordNode()
+    : GenericProcessor ("Record Node"),
+      newDirectoryNeeded (true),
+      setFirstBlock (false),
+      samplesWritten (0),
+      experimentNumber (1), // 1-based indexing
+      recordingNumber (0), // 0-based indexing
+      isRecording (false),
+      hasRecorded (false),
+      settingsNeeded (false)
+{
+    // Note: DataQueues are created per-stream in startRecording()
+    eventQueue = std::make_unique<EventMsgQueue> (EVENT_BUFFER_NEVENTS);
+    spikeQueue = std::make_unique<SpikeMsgQueue> (SPIKE_BUFFER_NSPIKES);
 
-	synchronizer = new Synchronizer(this);
+    isSyncReady = true;
 
-	isSyncReady = true;
+    /* New record nodes default to the record engine currently selected in the Control Panel */
+    setEngine (CoreServices::getDefaultRecordEngineId());
 
-	/* New record nodes default to the record engine currently selected in the Control Panel */
-	setEngine(CoreServices::getSelectedRecordEngineIdx() - 1);
+    dataDirectory = CoreServices::getRecordingParentDirectory();
 
-	dataDirectory = CoreServices::getRecordingDirectory();
+    recordThread = std::make_unique<RecordThread> (this, recordEngine.get());
 
-	recordThread = new RecordThread(this, recordEngine);
+    eventMonitor = new EventMonitor();
 
-	lastDataChannelArraySize = 0;
-
-	eventMonitor = new EventMonitor();
-
+    diskSpaceChecker = std::make_unique<DiskSpaceChecker> (this);
 }
 
 RecordNode::~RecordNode()
 {
 }
 
-void RecordNode::updateBlockSize(int newBlockSize)
+void RecordNode::registerParameters()
 {
-	dataQueue = new DataQueue(newBlockSize, DATA_BUFFER_NBLOCKS);
-	LOGD("Updated Record Node buffer size to: ", newBlockSize);
+    defaultRecordDirectory = CoreServices::getRecordingParentDirectory().getFullPathName();
+    addPathParameter (Parameter::PROCESSOR_SCOPE, "directory", "Directory", "Select a directory to write data to", defaultRecordDirectory, {}, true, false);
+
+    Array<String> recordEngines;
+    std::vector<RecordEngineManager*> engines = getAvailableRecordEngines();
+    for (int i = 0; i < engines.size(); i++)
+        recordEngines.add (engines[i]->getName());
+    addCategoricalParameter (Parameter::PROCESSOR_SCOPE, "engine", "Engine", "Recording data format", recordEngines, engineIndex, true);
+
+    addBooleanParameter (Parameter::PROCESSOR_SCOPE, "events", "Record Events", "Toggle saving events coming into this node", true, true);
+    addBooleanParameter (Parameter::PROCESSOR_SCOPE, "spikes", "Record Spikes", "Toggle saving spikes coming into this node", true, true);
+
+    addMaskChannelsParameter (Parameter::STREAM_SCOPE, "channels", "Channels", "Channels to record from", true);
+    addTtlLineParameter (Parameter::STREAM_SCOPE, "sync_line", "Sync Line", "Event line to use for sync signal", 8, true, false, true);
+    addSelectedStreamParameter (Parameter::PROCESSOR_SCOPE, "main_sync", "Main Sync Stream", "Use this stream as main sync", {}, 0, false, true);
 }
 
-void RecordNode::connectToMessageCenter()
+void RecordNode::initialize (bool signalChainIsLoading)
 {
+    if (! signalChainIsLoading)
+        checkDiskSpace();
 
-	const EventChannel* messageChannel = AccessClass::getMessageCenter()->messageCenter->getMessageChannel();
-
-	if (!isConnectedToMessageCenter)
-	{
-		eventChannelArray.add(new EventChannel(*messageChannel));
-	
-		isConnectedToMessageCenter = true;
-
-		LOGD("Record node ", getNodeId(), " connected to Message Center");
-	}
-
+    CoreServices::createNewRecordingDirectory();
 }
 
-
-void RecordNode::disconnectMessageCenter()
+void RecordNode::parameterValueChanged (Parameter* p)
 {
+    if (p->getName() == "directory")
+    {
+        String newPath = static_cast<PathParameter*> (p)->getValue();
+        if (newPath == "None")
+            setDataDirectory (defaultRecordDirectory);
+        else
+            setDataDirectory (newPath);
+    }
+    else if (p->getName() == "engine")
+    {
+        int selectedIdx = ((CategoricalParameter*) p)->getSelectedIndex();
+        setEngine (getAvailableRecordEngines()[selectedIdx]->getID());
+        // NOTE: Any record engine change will create a new directory for all record nodes to prevent data loss in edge cases
+        CoreServices::createNewRecordingDirectory();
+    }
+    else if (p->getName() == "events")
+    {
+        setRecordEvents (((BooleanParameter*) p)->getBoolValue());
+    }
+    else if (p->getName() == "spikes")
+    {
+        setRecordSpikes (((BooleanParameter*) p)->getBoolValue());
+    }
+    else if (p->getName() == "channels")
+    {
+        LOGD ("Parameter changed: channels");
+    }
+    else if (p->getName() == "sync_line")
+    {
+        LOGD ("Parameter changed: sync_line");
+        int selectedLine = ((TtlLineParameter*) p)->getSelectedLine();
+        const String streamKey = getDataStream (p->getStreamId())->getKey();
 
-	const EventChannel* origin = AccessClass::getMessageCenter()->messageCenter->getMessageChannel();
+        synchronizer.setSyncLine (streamKey, selectedLine);
 
-	for (auto eventChannel : eventChannelArray)
-	{
+        // Assume overrideTimestampWarningShown is already true if a sync line is set for any hardware-synced stream
+        if (getDataStream (streamKey)->generatesTimestamps()
+            && selectedLine >= 0
+            && ! overrideTimestampWarningShown)
+        {
+            overrideTimestampWarningShown = true;
+        }
 
-		if (eventChannel->getSourceNodeID() > 900)
-		{
-			eventChannelArray.removeObject(eventChannel);
-		}
+        // If sync line is set to none and this is the main stream
+        if (selectedLine == -1 && synchronizer.mainStreamKey == streamKey)
+        {
+            // If stream does not generate timestamps, set ttl line to 0
+            if (! getDataStream (streamKey)->generatesTimestamps())
+            {
+                p->setNextValue (0, false);
+                return;
+            }
 
-		isConnectedToMessageCenter = false;
+            // Find a new main stream that is not hardware-synced
+            int streamIndex = 0;
+            for (auto stream : dataStreams)
+            {
+                if (stream->getStreamId() != p->getStreamId()
+                    && ! synchronizer.streamGeneratesTimestamps (stream->getKey()))
+                {
+                    getParameter ("main_sync")->setNextValue (streamIndex, false);
+                    return;
+                }
+                streamIndex++;
+            }
 
-		LOGDD("Record node ", getNodeId(), " disconnected from Message Center");
-	}
+            getParameter ("main_sync")->setNextValue (-1, false);
+        }
+        else if (selectedLine >= 0 && synchronizer.mainStreamKey.isEmpty())
+        {
+            // If the sync line is set, but no main stream is set, we need to set the main stream to the one with the sync line
+            int streamIndex = 0;
+            for (auto stream : dataStreams)
+            {
+                if (stream->getKey() == streamKey)
+                {
+                    getParameter ("main_sync")->setNextValue (streamIndex, false);
+                    return;
+                }
+                streamIndex++;
+            }
+        }
+    }
+    else if (p->getName() == "main_sync")
+    {
+        LOGD ("Parameter changed: main_sync");
+        int streamIndex = ((SelectedStreamParameter*) p)->getSelectedIndex();
 
+        if (streamIndex == -1)
+        {
+            synchronizer.setMainDataStream ("");
+            return;
+        }
+        else
+        {
+            Array<String> streamNames = ((SelectedStreamParameter*) p)->getStreamNames();
+            for (auto stream : dataStreams)
+            {
+                String key = stream->getKey();
+                if (key == streamNames[streamIndex]
+                    && ! synchronizer.streamGeneratesTimestamps (key))
+                {
+                    synchronizer.setMainDataStream (stream->getKey());
+                    break;
+                }
+            }
+        }
+    }
+    else
+    {
+        LOGD ("RecordNode: unknown parameter changed: ", p->getName());
+    }
 }
 
-void RecordNode::addInputChannel(const GenericProcessor* sourceNode, int chan)
+void RecordNode::checkDiskSpace()
 {
-	// not getting called
+    float diskSpaceWarningThreshold = 5; //GB
 
-	if (chan != AccessClass::getProcessorGraph()->midiChannelIndex)
-	{
-		int channelIndex = getNextChannel(false);
+    File dataDir (dataDirectory);
+    int64 freeSpace = dataDir.getBytesFreeOnVolume();
 
-		const DataChannel* orig = sourceNode->getDataChannel(chan);
-		DataChannel* newChannel = new DataChannel(*orig);
-		newChannel->setRecordState(orig->getRecordState());
-		dataChannelArray.add(newChannel);
-		recordEngine->addDataChannel(channelIndex, dataChannelArray[channelIndex]);
+    float availableBytes = freeSpace / pow (2, 30); //1 GB == 2^30 bytes
 
-	}
-	else
-	{
-		for (int n = 0; n < sourceNode->getTotalEventChannels(); n++)
-		{
-			const EventChannel* orig = sourceNode->getEventChannel(n);
-			//only add to the record node the events originating from this processor, to avoid duplicates
-			if (orig->getSourceNodeID() == sourceNode->getNodeId())
-				eventChannelArray.add(new EventChannel(*orig));
+    if (availableBytes < diskSpaceWarningThreshold && ! isRecording)
+    {
+        String msg = "Record Node " + String (getNodeId());
+        msg += "\n\n";
+        msg += "Less than " + String (int (diskSpaceWarningThreshold)) + " GB of disk space available in:\n";
+        msg += "\n";
+        msg += String (dataDirectory.getFullPathName());
+        msg += "\n\n";
+        msg += "Recording may fail. Please free up space or change the recording directory.";
 
-		}
-
-	}
-
+        if (headlessMode) // headless mode
+        {
+            LOGC (msg);
+        }
+        else
+        {
+            MessageManager::callAsync ([msg]
+                                       { AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon, "WARNING", msg); });
+        }
+    }
 }
 
-void RecordNode::addSpecialProcessorChannels(Array<EventChannel*>& channels)
+String RecordNode::handleConfigMessage (const String& msg)
 {
+    /*
+	Available messages:
+	- engine=<engine_name> -- changes the record engine
+	- SELECT <stream_index> NONE / ALL / <channels> -- selects which channels to record, e.g.:
+		"SELECT 0 NONE" -- deselect all channels for stream 0
+		"SELECT 1 1 2 3 4 5 6 7 8" -- select channels 1-8 for stream 1
+	*/
 
-	eventChannelArray.addArray(channels);
-	settings.numInputs = dataChannelArray.size();
-	setPlayConfigDetails(getNumInputs(), getNumOutputs(), 44100.0, 1024);
+    if (CoreServices::getAcquisitionStatus())
+    {
+        return "Cannot configure Record Node while acquisition is active.";
+    }
 
+    const MessageManagerLock mml;
+
+    StringArray tokens;
+    tokens.addTokens (msg, "=", "\"");
+
+    LOGD ("Record Node received: ", tokens[0]);
+
+    if (tokens[0] == "engine")
+    {
+        if (tokens.size() == 2)
+        {
+            RecordNodeEditor* ed = static_cast<RecordNodeEditor*> (getEditor());
+
+            String engineValue = tokens[1];
+            int engineIndex = -1;
+
+            // Try to parse as an integer first
+            if (engineValue.containsOnly ("0123456789"))
+            {
+                engineIndex = engineValue.getIntValue();
+            }
+            else // If not an integer, try to match by name
+            {
+                auto engines = getAvailableRecordEngines();
+                for (int i = 0; i < engines.size(); ++i)
+                {
+                    if (engines[i]->getID().toLowerCase() == engineValue.toLowerCase())
+                    {
+                        engineIndex = i;
+                        break;
+                    }
+                }
+
+                if (engineIndex == -1)
+                {
+                    return "Record Node: unknown engine name \"" + engineValue + "\"";
+                }
+            }
+
+            int numEngines = ((CategoricalParameter*) getParameter ("engine"))->getCategories().size();
+
+            if (engineIndex >= 0 && engineIndex < numEngines)
+            {
+                getParameter ("engine")->setNextValue (engineIndex);
+                return "Record Node: updated record engine to " + ((CategoricalParameter*) getParameter ("engine"))->getCategories()[engineIndex];
+            }
+            else
+            {
+                return "Record Node: invalid engine index (max = " + String (numEngines - 1) + ")";
+            }
+        }
+        else
+        {
+            return "Record Node: invalid engine key";
+        }
+    }
+
+    tokens.clear();
+    tokens.addTokens (msg, " ", "");
+
+    LOGD (tokens[0]);
+
+    if (tokens[0] == "SELECT")
+    {
+        if (tokens.size() >= 3)
+        {
+            int streamIndex = tokens[1].getIntValue();
+            uint16 streamId;
+            //std::vector<bool> channelStates;
+            Array<var> channelStates;
+
+            int channelCount;
+
+            if (streamIndex >= 0 && streamIndex < dataStreams.size())
+            {
+                streamId = dataStreams[streamIndex]->getStreamId();
+                channelCount = dataStreams[streamIndex]->getChannelCount();
+            }
+            else
+            {
+                return "Record Node: Invalid stream index; max = " + String (dataStreams.size() - 1);
+            }
+
+            if (tokens[2] == "NONE")
+            {
+                //select no channels
+                channelStates.clear();
+            }
+            else if (tokens[2] == "ALL")
+            {
+                //select all channels
+                for (int i = 0; i < channelCount; i++)
+                {
+                    channelStates.add (i);
+                }
+            }
+            else
+            {
+                Array<int> channels;
+
+                for (int i = 2; i < tokens.size(); i++)
+                {
+                    int ch = tokens[i].getIntValue() - 1;
+                    channels.add (ch);
+                }
+
+                //select some channels
+                for (int i = 0; i < channelCount; i++)
+                {
+                    if (channels.contains (i))
+                        channelStates.add (i);
+                }
+            }
+
+            DataStream* stream = getDataStream (streamId);
+            MaskChannelsParameter* maskChannels = (MaskChannelsParameter*) stream->getParameter ("channels");
+            maskChannels->setNextValue (channelStates);
+        }
+        else
+        {
+            LOGD ("Record Node: invalid config message");
+        }
+    }
+
+    return "Record Node received config: " + msg;
 }
 
-void RecordNode::setEngine(int index)
+void RecordNode::handleBroadcastMessage (const String& msg, const int64 messageSystemTime)
 {
-	availableEngines = getAvailableRecordEngines();
-	recordEngine = availableEngines[index]->instantiateEngine();
+    if (recordEvents && isRecording)
+    {
+        String streamKey = synchronizer.mainStreamKey;
+
+        const DataStream* syncStream = getDataStream (streamKey);
+
+        if (syncStream == nullptr)
+        {
+            syncStream = getDataStreams().getFirst();
+        }
+
+        int64 offsetMilliseconds = Time::currentTimeMillis() - messageSystemTime;
+
+        int64 messageSampleNumber = getFirstSampleNumberForBlock (syncStream->getStreamId())
+                                    - int64 (offsetMilliseconds * syncStream->getSampleRate() / 1000.0f);
+
+        TextEventPtr event = TextEvent::createTextEvent (getMessageChannel(), messageSampleNumber, msg);
+
+        double ts = -1.0;
+
+        if (synchronizer.mainStreamKey.isEmpty())
+        {
+            ts = getFirstTimestampForBlock (syncStream->getStreamId())
+                 + (messageSampleNumber - getFirstSampleNumberForBlock (syncStream->getStreamId())) / syncStream->getSampleRate();
+        }
+        else
+        {
+            ts = synchronizer.convertSampleNumberToTimestamp (synchronizer.mainStreamKey, messageSampleNumber);
+        }
+
+        event->setTimestampInSeconds (ts);
+
+        size_t size = event->getChannelInfo()->getDataSize() + event->getChannelInfo()->getTotalEventMetadataSize() + EVENT_BASE_SIZE;
+
+        HeapBlock<char> buffer (size);
+
+        event->serialize (buffer, size);
+
+        eventQueue->addEvent (EventPacket (buffer, int (size)), messageSampleNumber, -1);
+    }
+}
+
+String RecordNode::getEngineId()
+{
+    return recordEngine->getEngineId();
+}
+
+void RecordNode::setEngine (String id)
+{
+    availableEngines = getAvailableRecordEngines();
+
+    int foundIndex = 0;
+
+    for (auto engine : availableEngines)
+    {
+        if (engine->getID().equalsIgnoreCase (id))
+        {
+            if (recordEngine.get() != nullptr)
+            {
+                if (recordEngine->getEngineId() != id)
+                {
+                    recordEngine.reset (engine->instantiateEngine());
+
+                    if (recordThread != nullptr)
+                        recordThread->setEngine (recordEngine.get());
+                }
+            }
+            else
+            {
+                recordEngine.reset (engine->instantiateEngine());
+            }
+            engineIndex = foundIndex;
+        }
+        foundIndex += 1;
+    }
 }
 
 std::vector<RecordEngineManager*> RecordNode::getAvailableRecordEngines()
 {
-	return CoreServices::getAvailableRecordEngines();
+    return CoreServices::getAvailableRecordEngines();
 }
 
 String RecordNode::generateDirectoryName()
 {
-	Time calendar = Time::getCurrentTime();
-
-	Array<int> t;
-	t.add(calendar.getYear());
-	t.add(calendar.getMonth() + 1); // January = 0 
-	t.add(calendar.getDayOfMonth());
-	t.add(calendar.getHours());
-	t.add(calendar.getMinutes());
-	t.add(calendar.getSeconds());
-
-	//Any custom text to prepend;
-	String filename = AccessClass::getControlPanel()->getTextToPrepend();
-
-	String datestring = "";
-
-	for (int n = 0; n < t.size(); n++)
-	{
-		if (t[n] < 10)
-			datestring += "0";
-
-		datestring += t[n];
-
-		if (n == 2)
-			datestring += "_";
-		else if (n < 5)
-			datestring += "-";
-	}
-
-	AccessClass::getControlPanel()->setDateText(datestring);
-
-	if (filename.length() < 24) // this is a hack
-		filename += datestring;
-	else
-		filename = filename.substring(0, filename.length() - 1);
-
-	filename += AccessClass::getControlPanel()->getTextToAppend();
-
-	return filename;
-
+    return AccessClass::getControlPanel()->getRecordingDirectoryName();
 }
 
 // called by FifoMonitor
 File RecordNode::getDataDirectory()
 {
-	return dataDirectory;
+    return dataDirectory;
 }
 
 // called by RecordNodeEditor
-void RecordNode::setDataDirectory(File directory)
+void RecordNode::setDataDirectory (File directory)
 {
-	dataDirectory = directory;
-	newDirectoryNeeded = true;
+    dataDirectory = directory;
+    newDirectoryNeeded = true;
+
+    createNewDirectory();
+
+    checkDiskSpace();
 }
 
-// called by RecordNode::startRecording and RHD2000Editor (should be removed)
-void RecordNode::createNewDirectory()
+void RecordNode::setDefaultRecordingDirectory (File directory)
 {
-	rootFolder = File(dataDirectory.getFullPathName() + File::separator + generateDirectoryName() + File::separator + getName() + " " + String(getNodeId()));
-	newDirectoryNeeded = false;
+    defaultRecordDirectory = directory;
+
+    Parameter* p = getParameter ("directory");
+
+    if (p->getValueAsString() == "None")
+    {
+        setDataDirectory (directory);
+    }
+}
+
+void RecordNode::createNewDirectory (bool resetCounters)
+{
+    LOGD ("CREATE NEW DIRECTORY");
+
+    rootFolder = File (dataDirectory.getFullPathName()
+                       + File::getSeparatorString()
+                       + generateDirectoryName());
+
+    File recordingDirectory = rootFolder;
+    int index = 0;
+
+    while (resetCounters && recordingDirectory.exists())
+    {
+        index += 1;
+        recordingDirectory = File (rootFolder.getFullPathName() + " (" + String (index) + ")");
+    }
+
+    rootFolder = File (recordingDirectory.getFullPathName()
+                       + File::getSeparatorString()
+                       + getName()
+                       + " " + String (getNodeId()));
+
+    newDirectoryNeeded = false;
+
+    if (resetCounters)
+    {
+        recordingNumber = 0;
+        experimentNumber = 1;
+        LOGD ("RecordNode::createNewDirectory(): experimentNumber = 1");
+    }
+
+    settingsNeeded = true;
 }
 
 // called by RecordEngine
 String RecordNode::generateDateString() const
 {
+    Time calendar = Time::getCurrentTime();
 
-	Time calendar = Time::getCurrentTime();
+    String datestring;
 
-	String datestring;
-    
     int day = calendar.getDayOfMonth();
-    
+
     if (day < 10)
         datestring += "0";
 
-	datestring += String(day);
-	datestring += "-";
-	datestring += calendar.getMonthName(true);
-	datestring += "-";
-	datestring += String(calendar.getYear());
-	datestring += " ";
+    datestring += String (day);
+    datestring += "-";
+    datestring += calendar.getMonthName (true);
+    datestring += "-";
+    datestring += String (calendar.getYear());
+    datestring += " ";
 
-	int hrs, mins, secs;
-	hrs = calendar.getHours();
-	mins = calendar.getMinutes();
-	secs = calendar.getSeconds();
-    
+    int hrs, mins, secs;
+    hrs = calendar.getHours();
+    mins = calendar.getMinutes();
+    secs = calendar.getSeconds();
+
     if (hrs < 10)
         datestring += "0";
 
-	datestring += hrs;
+    datestring += hrs;
     datestring += ":";
 
-	if (mins < 10)
-		datestring += "0";
+    if (mins < 10)
+        datestring += "0";
 
-	datestring += mins;
+    datestring += mins;
     datestring += ":";
 
-	if (secs < 0)
-		datestring += "0";
+    if (secs < 0)
+        datestring += "0";
 
-	datestring += secs;
+    datestring += secs;
 
-	return datestring;
-
+    return datestring;
 }
 
 // called by CoreServices
 int RecordNode::getExperimentNumber() const
 {
-	LOGD(__FUNCTION__, " = ", experimentNumber);
-	return experimentNumber;
+    LOGD ("getExperimentNumber(): Current experiment = ", experimentNumber);
+    return experimentNumber;
 }
 
 // called by CoreServices
 int RecordNode::getRecordingNumber() const
 {
-	LOGD(__FUNCTION__, " = ", recordingNumber);
-	return recordingNumber;
+    LOGD ("Current recording = ", recordingNumber);
+    return recordingNumber;
 }
 
 // called by ProcessorGraph::createNewProcessor
 AudioProcessorEditor* RecordNode::createEditor()
 {
-	editor = new RecordNodeEditor(this, true);
-	return editor;
-}
-
-// Juce method, not used
-void RecordNode::prepareToPlay(double sampleRate, int estimatedSamplesPerBlock)
-{
-	/* This gets called right when the play button is pressed*/
-}
-
-// called by RecordEngine when saving the signal chain
-const String &RecordNode::getLastSettingsXml() const
-{
-	return lastSettingsText;
-}
-
-/* Use this function to change parameters while recording...*/
-// Called by:
-// - EngineConfigComponent (3, 0.0f) -- used to disable record thread (deprecated?)
-void RecordNode::setParameter(int parameterIndex, float newValue)
-{
-	editor->updateParameterButtons(parameterIndex);
-
-	if (currentChannel >= 0)
-	{
-		Parameter* p = parameters[parameterIndex];
-		p->setValue(newValue, currentChannel);
-	}
-
-}
-
-// Called by ProcessorGraph::enableProcessors()
-void RecordNode::updateRecordChannelIndexes()
-{
-	//Keep the nodeIDs of the original processor from each channel comes from
-	updateChannelIndexes(false);
-}
-
-// Called when deleting FifoMonitor
-void RecordNode::updateChannelStates(int srcIndex, int subProcIdx, std::vector<bool> channelStates)
-{
-	this->dataChannelStates[srcIndex][subProcIdx] = channelStates;
-}
-
-// called by updateSettings (could be refactored)
-void RecordNode::updateSubprocessorMap()
-{
-	//std::cout << "UPDATE SUBPROCESSOR MAP" << std::endl;
-
-	bool refreshEditor = false;
-    
-    std::map<int, std::vector<int>> inputs;
-
-    int updatedNumSubprocessors = 0;
-	int originalChannelCount = numChannels;
-    int ch = 0;
-
-    while (ch < dataChannelArray.size()) 
-    {
-        
-        DataChannel* chan = dataChannelArray[ch];
-        int sourceID = chan->getSourceNodeID();
-        int subProcIdx = chan->getSubProcessorIdx();
-
-        if (inputs.empty() || inputs[sourceID].empty() || inputs[sourceID].back() != subProcIdx)
-        {
-
-			//Check if this (src,sub) combo has already been seen and show warning
-			if (!inputs.empty() && !inputs[sourceID].empty() && std::find(inputs[sourceID].begin(), inputs[sourceID].end(), subProcIdx) != inputs[sourceID].end())
-			{
-				AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
-					"WARNING!", "Detected input channels re-mapped from different subprocessors. Please correct the channel mapping or else the RecordNode will crash!");
-				return;
-			}
-
-            //Found a new subprocessor
-            inputs[sourceID].push_back(subProcIdx);
-            fifoUsage[sourceID][subProcIdx] = 0.0f;
-            updatedNumSubprocessors++;
-        }
-        
-        //Add any new sources
-        if (!dataChannelStates.count(sourceID) || !dataChannelStates[sourceID].count(subProcIdx))
-        {
-            int orderInSubprocessor = 0;
-            synchronizer->addSubprocessor(chan->getSourceNodeID(), chan->getSubProcessorIdx(), chan->getSampleRate());
-
-            if (synchronizer->masterProcessor < 0)
-            {
-                synchronizer->setMasterSubprocessor(chan->getSourceNodeID(), chan->getSubProcessorIdx());
-            }
-            while (ch < dataChannelArray.size() && dataChannelArray[ch]->getSubProcessorIdx() == subProcIdx
-            	& dataChannelArray[ch]->getSourceNodeID() == sourceID)
-            {
-                dataChannelStates[sourceID][dataChannelArray[ch]->getSubProcessorIdx()].push_back(CONTINUOUS_CHANNELS_ON_BY_DEFAULT);
-                dataChannelOrder[ch] = orderInSubprocessor++;
-
-				//std::cout << " Channel " << ch << ", " << " order: " << dataChannelOrder[ch] << ", record state: " << dataChannelStates[sourceID][subProcIdx].back() << std::endl;
-
-
-                ch++;
-
-
-            }
-			refreshEditor = true;
-
-			LOGDD("RecordNode found ", orderInSubprocessor, " channels in ", sourceID, ".", subProcIdx);
-        }
-        else
-		{
-			// check if channel count has changed for existing source
-			int count = 0;
-			int originalSize = dataChannelStates[sourceID][subProcIdx].size();
-
-			for (int i = 0; i < dataChannelArray.size(); i++)
-			{
-
-				//std::cout << "Channel " << i << ": " << dataChannelArray[i]->getSourceNodeID() << "." << dataChannelArray[i]->getSubProcessorIdx() << std::endl;
-				if (dataChannelArray[i]->getSourceNodeID() == sourceID && dataChannelArray[i]->getSubProcessorIdx() == subProcIdx)
-				{
-					dataChannelOrder[ch + count] = count;
-					count++;
-				}
-					
-			}
-			//If channel count is greater, add new channels to dataChannelStates
-			if (count > originalSize)
-			{
-				for (int i = 0; i < count - originalSize; i++)
-				{
-					dataChannelStates[sourceID][subProcIdx].push_back(CONTINUOUS_CHANNELS_ON_BY_DEFAULT);
-					
-				}
-			} //else if less, remove n channels from dataChannelStates
-			else if (count < dataChannelStates[sourceID][subProcIdx].size())
-			{
-				for (int i = 0; i < originalSize - count; i++)
-				{
-					dataChannelStates[sourceID][subProcIdx].pop_back();
-				}
-			}
-			else
-			{
-				//else do nothing
-			}
-
-			LOGDD("RecordNode found ", count, " channels in ", sourceID, ".", subProcIdx);
-
-			ch += count;
-
-			//std::cout << " Channel " << ch << " record state: " << dataChannelStates[sourceID][subProcIdx].back() << std::endl;
-		}
-
-		
-        
-    }
-
-    //Remove any stale processors
-    std::vector<int> sources;
-    for(auto const& sourceID : inputs)
-        sources.push_back(sourceID.first);
-    std::vector<int> toErase;
-    
-    std::map<int, std::map<int, std::vector<bool>>>::iterator it;
-    for (it = dataChannelStates.begin(); it != dataChannelStates.end(); it++)
-    {
-        if (std::find(sources.begin(), sources.end(), it->first) == sources.end())
-            toErase.push_back(it->first);
-    }
-    
-    for (int i = 0; i < toErase.size(); i++)
-        dataChannelStates.erase(toErase[i]);
-    
-    if (refreshEditor && static_cast<RecordNodeEditor*> (getEditor())->subprocessorsVisible)
-    {
-        numSubprocessors = updatedNumSubprocessors;
-        static_cast<RecordNodeEditor*> (getEditor())->showSubprocessorFifos(false);
-        static_cast<RecordNodeEditor*> (getEditor())->buttonEvent(static_cast<RecordNodeEditor*> (getEditor())->fifoDrawerButton);
-    }
-    
-    numSubprocessors = updatedNumSubprocessors;
-    
-    eventMap.clear();
-    syncChannelMap.clear();
-    syncOrderMap.clear();
-
-	LOGDD("Record Node: ", getNodeId(), " has ", eventChannelArray.size(), " event channels");
-    for (int ch = 0; ch < eventChannelArray.size(); ch++)
-    {
-
-        EventChannel* chan = eventChannelArray[ch];
-        int sourceID = chan->getSourceNodeID();
-        int subProcID = chan->getSubProcessorIdx();
-
-        eventMap[sourceID][subProcID] = chan->getNumChannels();
-
-        if (dataChannelStates[sourceID][subProcID].size() && !syncChannelMap[sourceID][subProcID])
-        {
-            syncOrderMap[sourceID][subProcID] = ch;
-            syncChannelMap[sourceID][subProcID] = 0;
-            synchronizer->setSyncChannel(chan->getSourceNodeID(), chan->getSubProcessorIdx(), ch);
-        }
-
-    }
-}
-
-// called by GenericProcessor, RecordNodeEditor, SourceProcessorInfo,
-// TimestampSourceSelectionComponent
-int RecordNode::getNumSubProcessors() const
-{
-	return numSubprocessors;
-}
-
-// called by RecordNodeEditor (when loading), SyncControlButton
-void RecordNode::setMasterSubprocessor(int srcIndex, int subProcIdx)
-{
-	synchronizer->setMasterSubprocessor(srcIndex, subProcIdx);
-}
-
-// called by RecordNodeEditor (when loading), SyncControlButton
-void RecordNode::setSyncChannel(int srcIndex, int subProcIdx, int channel)
-{
-	syncChannelMap[srcIndex][subProcIdx] = channel;
-	synchronizer->setSyncChannel(srcIndex, subProcIdx, syncOrderMap[srcIndex][subProcIdx]+channel);
-}
-
-// called by SyncControlButton
-int RecordNode::getSyncChannel(int srcIndex, int subProcIdx)
-{
-	return syncChannelMap[srcIndex][subProcIdx];
-	//return synchronizer->getSyncChannel(srcIndex, subProcIdx);
-}
-
-// called by SyncControlButton
-bool RecordNode::isMasterSubprocessor(int srcIndex, int subProcIdx)
-{
-	return (srcIndex == synchronizer->masterProcessor && subProcIdx == synchronizer->masterSubprocessor);
+    editor = std::make_unique<RecordNodeEditor> (this);
+    return editor.get();
 }
 
 // called by GenericProcessor::update()
 void RecordNode::updateSettings()
 {
+    activeStreamIds.clear();
+    synchronizer.prepareForUpdate();
 
-	updateSubprocessorMap();
+    for (auto stream : dataStreams)
+    {
+        TtlLineParameter* syncLineParam = static_cast<TtlLineParameter*> (stream->getParameter ("sync_line"));
+        const uint16 streamId = stream->getStreamId();
+        activeStreamIds.add (streamId);
 
+        LOGD ("Record Node found stream: (", streamId, ") ", stream->getName(), " with sample rate ", stream->getSampleRate());
+        int syncLine = syncLineParam->getSelectedLine();
+        synchronizer.addDataStream (stream->getKey(), stream->getSampleRate(), syncLine, stream->generatesTimestamps());
+
+        fifoUsage[streamId] = 0.0f;
+
+        // Get the stream's event channels and set the number of available lines in the sync line parameter
+        const Array<EventChannel*> eventChannels = stream->getEventChannels();
+
+        int numLines;
+        if (eventChannels.size() > 0)
+            numLines = eventChannels[0]->getMaxTTLBits();
+        else
+            numLines = 1;
+
+        // Update the number of available lines in the sync line parameter
+        syncLineParam->setMaxAvailableLines (numLines);
+    }
+
+    synchronizer.finishedUpdate();
+
+    // get rid of unused IDs
+    for (auto it = recordContinuousChannels.begin(); it != recordContinuousChannels.end();)
+    {
+        if (! activeStreamIds.contains (it->first))
+            it = recordContinuousChannels.erase (it);
+        else
+            ++it;
+    }
+
+    // Set the main sync stream from the synchronizer
+    auto param = getParameter ("main_sync");
+    Array<String> streamNames = ((SelectedStreamParameter*) param)->getStreamNames();
+    String mainStreamKey = synchronizer.mainStreamKey;
+    if (mainStreamKey.isEmpty())
+    {
+        param->setNextValue (-1, false); // no main stream selected
+    }
+    else
+    {
+        int mainStreamIndex = -1;
+        for (int i = 0; i < streamNames.size(); i++)
+        {
+            if (streamNames[i] == mainStreamKey)
+            {
+                mainStreamIndex = i;
+                break;
+            }
+        }
+        param->setNextValue (mainStreamIndex, false); // set main stream index
+    }
+}
+
+bool RecordNode::isSynchronized()
+{
+    if (dataStreams.size() == 1) // no need to sync only one DataStream
+        return true;
+
+    for (auto stream : dataStreams)
+    {
+        SyncStatus status = synchronizer.getStatus (stream->getKey());
+
+        LOGD (stream->getKey(), " sync status: ", status);
+
+        if (status != SYNCED && status != HARDWARE_SYNCED && status != HARP_CLOCK)
+            return false;
+    }
+
+    return true;
 }
 
 // called by GenericProcessor::enableProcessor
-bool RecordNode::enable()
+bool RecordNode::startAcquisition()
 {
+    recordEvents = ((BooleanParameter*) getParameter ("events"))->getBoolValue();
+    recordSpikes = ((BooleanParameter*) getParameter ("spikes"))->getBoolValue();
 
-	connectToMessageCenter();
+    synchronizer.startAcquisition();
 
-	bool openEphysFormatSelected = static_cast<RecordNodeEditor*> (getEditor())->getSelectedEngineIdx() == 1;
+    if (eventChannels.size() == 0 || eventChannels.getLast()->getSourceNodeName() != "Message Center")
+    {
+        eventChannels.add (new EventChannel (*messageChannel));
+        eventChannels.getLast()->addProcessor (this);
+        eventChannels.getLast()->setDataStream (getDataStream (synchronizer.mainStreamKey), false);
+    }
 
-	if (openEphysFormatSelected && getNumInputs() > 300)
-	{
-		AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon,
-			"WARNING!", "Open Ephys format does not support > 300 channels. Resetting to Binary format");
-		static_cast<RecordNodeEditor*> (getEditor())->engineSelectCombo->setSelectedItemIndex(0);
-		setEngine(0);
-		return false;
-	}
+    if (! headlessMode)
+        startTimer (1000);
 
-	if (hasRecorded)
-	{
-		hasRecorded = false;
-		experimentNumber++;
-		settingsNeeded = true;
-	}
-
-	recordingNumber = -1;
-	recordEngine->configureEngine();
-	recordEngine->startAcquisition();
-
-    synchronizer->reset();
     return true;
-
 }
 
-bool RecordNode::disable()
+bool RecordNode::stopAcquisition()
 {
-	disconnectMessageCenter();
-	return true;
+    synchronizer.stopAcquisition();
+
+    if (hasRecorded)
+    {
+        // stopRecording() signals the thread to exit, but we should wait here until the thread actually gracefully
+        // exits before we reset some of its needed data (e.g. eventQueue, spikeQueue, etc.)
+        if (recordThread)
+        {
+            recordThread->waitForThreadToExit (1000);
+        }
+    }
+
+    // Remove message channel
+    if (eventChannels.size() > 0 && eventChannels.getLast()->getSourceNodeName() == "Message Center")
+    {
+        eventChannels.removeLast();
+    }
+
+    eventMonitor->displayStatus();
+
+    if (hasRecorded)
+    {
+        hasRecorded = false;
+        experimentNumber++;
+        settingsNeeded = true;
+    }
+
+    recordingNumber = 0;
+    recordEngine->configureEngine();
+    synchronizer.reset();
+    eventMonitor->reset();
+
+    eventQueue->reset();
+    spikeQueue->reset();
+
+    if (! headlessMode)
+        stopTimer();
+
+    return true;
 }
 
-// called by GenericProcessor::setRecording()
+// called by GenericProcessor::setRecording() and CoreServices::setRecordingStatus()
 void RecordNode::startRecording()
 {
+    Array<int> chanProcessorMap;
+    Array<int> chanOrderinProc;
+    OwnedArray<RecordProcessorInfo> procInfo;
 
-	channelMap.clear();
-	ftsChannelMap.clear();
-	int totChans = dataChannelArray.size();
-	OwnedArray<RecordProcessorInfo> procInfo;
-	Array<int> chanProcessorMap;
-	Array<int> chanOrderinProc;
-	int lastProcessor = -1;
-	int lastSubProcessor = -1;
-	int procIndex = -1;
-	int chanSubIdx = 0;
+    // in case recording starts before acquisition:
+    if (eventChannels.size() == 0 || eventChannels.getLast()->getSourceNodeName() != "Message Center")
+    {
+        eventChannels.add (new EventChannel (*messageChannel));
+        eventChannels.getLast()->addProcessor (this);
+        eventChannels.getLast()->setDataStream (getDataStream (synchronizer.mainStreamKey), false);
+    }
 
-	int recordedProcessorIdx = -1;	
+    int lastSourceNodeId = -1;
 
-	//LOGD("Record Node ", getNodeId(), ": Total channels: ", totChans, " Total event channels: ", getTotalEventChannels());
+    int channelIndexInRecordNode = 0;
+    int channelIndexInStream = 0;
 
-	for (int ch = 0; ch < totChans; ++ch)
-	{
+    channelMap.clear();
+    localChannelMap.clear();
 
-		DataChannel* chan = dataChannelArray[ch];
-		int srcIndex = chan->getSourceNodeID();
-		int subIndex = chan->getSubProcessorIdx();
+    timestampChannelMap.clear();
 
-		LOGDD("Channel: ", ch, " Source Node: ", srcIndex, " Sub Index: ", subIndex, " Order: ", dataChannelOrder[ch]);
+    int streamIndex = 0;
 
-		if (dataChannelStates[srcIndex][subIndex][dataChannelOrder[ch]])
-		{
+    // Count recorded channels per stream for creating per-stream DataQueues
+    Array<int> recordedChannelsPerStream;
 
-			int chanOrderInProcessor = subIndex * dataChannelStates[srcIndex][subIndex].size() + dataChannelOrder[ch];
-			channelMap.add(ch);
+    for (auto stream : dataStreams)
+    {
+        RecordProcessorInfo* pi = new RecordProcessorInfo();
+        pi->processorId = stream->getSourceNodeId();
 
-			//LOGD("  RECORD!");
+        if (stream->getSourceNodeId() != lastSourceNodeId)
+        {
+            channelIndexInStream = 0;
+            lastSourceNodeId = stream->getSourceNodeId();
+        }
 
-			//TODO: This logic will not work after a channel mapper with channels mapped from different subprocessors!
-			if (chan->getSourceNodeID() != lastProcessor || chan->getSubProcessorIdx() != lastSubProcessor)
-			{
-				recordedProcessorIdx++;
-				startRecChannels.push_back(ch);
-				lastProcessor = chan->getSourceNodeID();
-				lastSubProcessor = chan->getSubProcessorIdx();
+        int recordedChannelsInThisStream = 0;
+        for (auto channelRecordState : ((MaskChannelsParameter*) stream->getParameter ("channels"))->getChannelStates())
+        {
+            if (channelRecordState)
+            {
+                channelMap.add (channelIndexInRecordNode);
+                localChannelMap.add (channelIndexInStream++);
+                timestampChannelMap.add (streamIndex);
+                recordedChannelsInThisStream++;
+            }
 
-				RecordProcessorInfo* pi = new RecordProcessorInfo();
-				pi->processorId = chan->getSourceNodeID();
-				procInfo.add(pi);
-			}
+            channelIndexInRecordNode++;
+        }
 
-			procInfo.getLast()->recordedChannels.add(channelMap.size() - 1);
-			chanProcessorMap.add(srcIndex);
-			chanOrderinProc.add(chanOrderInProcessor);
-			ftsChannelMap.add(recordedProcessorIdx);
-		}
-	}
+        recordedChannelsPerStream.add (recordedChannelsInThisStream);
+        procInfo.add (pi);
+        streamIndex++;
+    }
 
-	int numRecordedChannels = channelMap.size();
-	
-	validBlocks.clear();
-	validBlocks.insertMultiple(0, false, getNumInputs());
+    int numRecordedChannels = channelMap.size();
 
-	recordEngine->registerRecordNode(this);
-	//recordEngine->resetChannels();
-	recordEngine->setChannelMapping(channelMap, chanProcessorMap, chanOrderinProc, procInfo);
-	recordThread->setChannelMap(channelMap);
-	recordThread->setFTSChannelMap(ftsChannelMap);
+    validBlocks.clear();
+    validBlocks.insertMultiple (0, false, getNumInputs());
 
-	dataQueue->setChannels(numRecordedChannels);
-	dataQueue->setFTSChannels(recordedProcessorIdx+1);
+    recordEngine->registerRecordNode (this);
+    recordEngine->setChannelMap (channelMap, localChannelMap);
 
-	eventQueue->reset();
-	spikeQueue->reset();
-	recordThread->setQueuePointers(dataQueue, eventQueue, spikeQueue);
-	recordThread->setFirstBlockFlag(false);
+    recordThread->setChannelMap (channelMap);
+    recordThread->setTimestampChannelMap (timestampChannelMap);
 
-	hasRecorded = true;
+    // Create per-stream DataQueues for race-condition-free reading
+    // Get current audio buffer size for queue block size
+    AudioDeviceManager& adm = AccessClass::getAudioComponent()->deviceManager;
+    AudioDeviceManager::AudioDeviceSetup ads;
+    adm.getAudioDeviceSetup (ads);
+    int bufferSize = ads.bufferSize;
 
-	
+    dataQueues.clear();
+    streamSourceChannels.clear();
+    int globalChannelIdx = 0;
 
-	/* Set write properties */
-	setFirstBlock = false;
+    for (int i = 0; i < dataStreams.size(); i++)
+    {
+        // Only create queue if this stream has recorded channels
+        if (recordedChannelsPerStream[i] > 0)
+        {
+            DataQueue* queue = new DataQueue (bufferSize, DATA_BUFFER_NBLOCKS);
+            queue->setChannelCount (recordedChannelsPerStream[i]);
+            queue->setTimestampStreamCount (1); // Each queue has one timestamp stream
+            dataQueues.add (queue);
 
-	//Only start recording thread if at least one continous OR event channel is enabled
-	if (true) //(channelMap.size() || recordEvents)
-	{
+            // Pre-compute source channel array for this stream
+            Array<int>* srcChannels = new Array<int>();
+            srcChannels->ensureStorageAllocated (recordedChannelsPerStream[i]);
+            for (int j = 0; j < recordedChannelsPerStream[i]; j++)
+            {
+                srcChannels->add (channelMap[globalChannelIdx + j]);
+            }
+            streamSourceChannels.add (srcChannels);
+        }
+        else
+        {
+            // Add nullptr placeholder to maintain stream index alignment
+            dataQueues.add (nullptr);
+            streamSourceChannels.add (nullptr);
+        }
 
-		/* Got signal from plugin-GUI to start recording */
-		if (newDirectoryNeeded)
-		{
-			createNewDirectory();
-			recordingNumber = 0;
-			experimentNumber = 1;
-			settingsNeeded = true;
-			recordEngine->directoryChanged();
-		}
-		else
-		{
-			recordingNumber++; // increment recording number within this directory
-		}
+        globalChannelIdx += recordedChannelsPerStream[i];
+    }
 
-		if (!rootFolder.exists())
-		{
-			rootFolder.createDirectory();
-		}
+    recordThread->setQueuePointers (&dataQueues, eventQueue.get(), spikeQueue.get());
+    recordThread->setFirstBlockFlag (false);
 
-		useSynchronizer = static_cast<RecordNodeEditor*> (getEditor())->getSelectedEngineIdx() == 0;
+    /* Set write properties */
+    setFirstBlock = false;
 
-		recordThread->setFileComponents(rootFolder, experimentNumber, recordingNumber);
+    if (! rootFolder.exists())
+    {
+        Result res = rootFolder.createDirectory();
+        if (res.failed())
+        {
+            LOGE ("Record Node " + String (getNodeId()) + ": Could not create directory: " + rootFolder.getFullPathName(), " -- ", res.getErrorMessage());
 
-		LOGD("Num event channels: ", eventChannelArray.size());
+            CoreServices::setRecordingStatus (false);
 
-		recordThread->startThread();
-		isRecording = true;
+            if (! headlessMode)
+            {
+                AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
+                                                  "Recording Error",
+                                                  "Record Node " + String (getNodeId()) + " - Could not create recording directory:\n\n"
+                                                      + rootFolder.getFullPathName() + "\n\n"
+                                                      + res.getErrorMessage());
+            }
 
-		if (settingsNeeded)
-		{
-			String settingsFileName = rootFolder.getFullPathName() + File::separator + "settings" + ((experimentNumber > 1) ? "_" + String(experimentNumber) : String::empty) + ".xml";
-			AccessClass::getEditorViewport()->saveState(File(settingsFileName), lastSettingsText);
-			settingsNeeded = false;
-		}
-	}
-	else
-		isRecording = false;
+            return;
+        }
+    }
 
+    recordThread->setFileComponents (rootFolder, experimentNumber, recordingNumber);
+    recordThread->startThread (Thread::Priority::highest);
+
+    if (settingsNeeded)
+    {
+        String settingsFileName = rootFolder.getFullPathName() + File::getSeparatorString() + "settings" + ((experimentNumber > 1) ? "_" + String (experimentNumber) : String()) + ".xml";
+
+        std::unique_ptr<XmlElement> xml = std::make_unique<XmlElement> ("SETTINGS");
+
+        AccessClass::getProcessorGraph()->saveToXml (xml.get());
+
+        xml->writeTo (settingsFileName);
+
+        settingsNeeded = false;
+    }
 }
 
-// called by GenericProcessor::setRecording()
+void RecordNode::notifyRecordThreadFilesOpened()
+{
+    MessageManager::callAsync ([this]()
+                               {
+                                   if (recordThread->isThreadRunning())
+                                       isRecording = true; });
+}
+
+// called by GenericProcessor::setRecording() and CoreServices::setRecordingStatus()
 void RecordNode::stopRecording()
 {
+    if (! isRecording)
+        return;
 
-	isRecording = false;
-	if (recordThread->isThreadRunning())
-	{
-		recordThread->signalThreadShouldExit();
-		recordThread->waitForThreadToExit(2000); //2000
-	}
+    isRecording = false;
+    hasRecorded = true;
+    recordingNumber++; // increment recording number within this directory; should be zero for first recording
 
-	eventMonitor->displayStatus();
-
+    if (recordThread->isThreadRunning())
+    {
+        recordThread->signalThreadShouldExit();
+    }
 }
 
-void RecordNode::setRecordEvents(bool recordEvents)
+bool RecordNode::getRecordingStatus() const
 {
-	this->recordEvents = recordEvents;
+    return isRecording;
 }
 
-void RecordNode::setRecordSpikes(bool recordSpikes)
+void RecordNode::setRecordEvents (bool recordEvents)
 {
-	this->recordSpikes = recordSpikes;
+    this->recordEvents = recordEvents;
 }
 
-void RecordNode::handleEvent(const EventChannel* eventInfo, const MidiMessage& event, int samplePosition)
+void RecordNode::setRecordSpikes (bool recordSpikes)
 {
+    this->recordSpikes = recordSpikes;
+}
 
-	//Ignore any duplicate messages from MessageCenter
-	if (Event::getSourceID(event) > 900)
-	{
-		if (!msgCenterMessages.contains(Event::getTimestamp(event)))
-		{
-			msgCenterMessages.add(Event::getTimestamp(event));
-			LOGD("Received message.");
-		}
-		else
-			return;
-	}
+void RecordNode::handleTTLEvent (TTLEventPtr event)
+{
+    eventMonitor->receivedEvents++;
 
-	eventMonitor->receivedEvents++;
+    int64 sampleNumber = event->getSampleNumber();
 
-	if (recordEvents) 
-	{
-		// flags whether or not to write events
+    String streamKey = getDataStream (event->getStreamId())->getKey();
 
-		int64 timestamp = Event::getTimestamp(event);
-		uint64 eventChan = event.getChannel();
-		int eventIndex;
-		if (eventInfo)
-			eventIndex = getEventChannelIndex(Event::getSourceIndex(event), Event::getSourceID(event), Event::getSubProcessorIdx(event));
-		else
-			eventIndex = -1;
+    synchronizer.addEvent (streamKey, event->getLine(), sampleNumber, event->getState());
 
-		if (samplePosition > 0 && dataChannelStates[Event::getSourceID(event)][Event::getSubProcessorIdx(event)].size())
-			synchronizer->addEvent(Event::getSourceID(event), Event::getSubProcessorIdx(event), eventIndex, timestamp);
+    if (recordEvents && isRecording)
+    {
+        size_t size = event->getChannelInfo()->getDataSize() + event->getChannelInfo()->getTotalEventMetadataSize() + EVENT_BASE_SIZE;
+        uint16 streamId = event->getStreamId();
 
-		if (isRecording)
-			eventQueue->addEvent(event, timestamp, eventIndex);
+        double ts = -1.0;
+        if (synchronizer.streamGeneratesTimestamps (streamKey))
+        {
+            ts = getFirstTimestampForBlock (streamId) + (sampleNumber - getFirstSampleNumberForBlock (streamId)) / getDataStream (streamId)->getSampleRate();
+        }
+        else
+        {
+            ts = synchronizer.convertSampleNumberToTimestamp (streamKey, sampleNumber);
+        }
 
-	}
+        HeapBlock<char> buffer (size);
+        event->setTimestampInSeconds (ts);
+        event->serialize (buffer, size);
 
+        eventQueue->addEvent (EventPacket (buffer, int (size)), sampleNumber);
+
+        eventMonitor->bufferedEvents++;
+    }
+}
+
+void RecordNode::handleEvent (const EventChannel* eventInfo, const EventPacket& packet)
+{
+    if (recordEvents && isRecording)
+    {
+        int64 sampleNumber = Event::getSampleNumber (packet);
+
+        int eventIndex = getIndexOfMatchingChannel (eventInfo);
+
+        String streamKey = getDataStream (eventInfo->getStreamId())->getKey();
+
+        Event::setTimestampInSeconds (packet, synchronizer.convertSampleNumberToTimestamp (streamKey, sampleNumber));
+
+        eventQueue->addEvent (packet, sampleNumber, eventIndex);
+    }
 }
 
 // only called if recordSpikes is true
-void RecordNode::handleSpike(const SpikeChannel* spikeInfo, const MidiMessage& event, int samplePosition)
+void RecordNode::handleSpike (SpikePtr spike)
 {
-    
-	SpikeEventPtr newSpike = SpikeEvent::deserializeFromMessage(event, spikeInfo);
-	if (!newSpike) 
-	{
-		LOGD("Unable to deserialize spike event!");
-		return;
-	}
+    eventMonitor->receivedSpikes++;
 
-	if (recordSpikes)
-		writeSpike(newSpike, spikeInfo);
-	
+    if (recordSpikes && isRecording)
+    {
+        String streamKey = getDataStream (spike->getStreamId())->getKey();
+        uint16 streamId = spike->getStreamId();
+        int64 sampleNumber = spike->getSampleNumber();
 
+        double ts = -1.0;
+        if (synchronizer.streamGeneratesTimestamps (streamKey))
+        {
+            ts = getFirstTimestampForBlock (streamId) + (sampleNumber - getFirstSampleNumberForBlock (streamId)) / getDataStream (streamId)->getSampleRate();
+        }
+        else
+        {
+            ts = synchronizer.convertSampleNumberToTimestamp (streamKey, sampleNumber);
+        }
+
+        spike->setTimestampInSeconds (ts);
+        writeSpike (spike, spike->getChannelInfo());
+        eventMonitor->bufferedSpikes++;
+    }
 }
 
-void RecordNode::handleTimestampSyncTexts(const MidiMessage& event)
+void RecordNode::handleTimestampSyncTexts (const EventPacket& packet)
 {
-	handleEvent(nullptr, event, 0);
-}
-	
-void RecordNode::process(AudioSampleBuffer& buffer)
+    int64 sampleNumber = Event::getSampleNumber (packet);
 
-{
+    String syncText = SystemEvent::getSyncText (packet);
 
-	isProcessing = true;
-
-	checkForEvents(recordSpikes);
-
-	if (isRecording)
-	{
-
-		DataChannel* chan; 
-		int sourceID;
-		int subProcIdx;
-
-		for (int ch = 0; ch < channelMap.size(); ch++)
-		{
-
-			if (isFirstChannelInRecordedSubprocessor(channelMap[ch]))
-			{
-
-				chan = dataChannelArray[ch];
-
-				numSamples = getNumSamples(channelMap[ch]);
-				timestamp = getTimestamp(channelMap[ch]);
-
-				sourceID = chan->getSourceNodeID();
-				subProcIdx = chan->getSubProcessorIdx();
-
-			}
-
-			bool shouldWrite = validBlocks[ch];
-			if (!shouldWrite && numSamples > 0)
-			{
-				shouldWrite = true;
-				validBlocks.set(ch, true);
-			}
-			
-			if (shouldWrite && numSamples > 0)
-			{
-
-				if (isFirstChannelInRecordedSubprocessor(channelMap[ch]))
-				{
-					
-					if (useSynchronizer)
-					{
-						double first = synchronizer->convertTimestamp(sourceID, subProcIdx, timestamp);
-						double second = synchronizer->convertTimestamp(sourceID, subProcIdx, timestamp + 1);
-						fifoUsage[sourceID][subProcIdx] = dataQueue->writeSynchronizedTimestampChannel(first, second - first, ftsChannelMap[ch], numSamples);
-					}
-					else
-					{
-						fifoUsage[sourceID][subProcIdx] = dataQueue->writeChannel(buffer, channelMap[ch], ch, numSamples, timestamp);
-						samplesWritten+=numSamples;
-						continue;
-					}
-					
-
-				}
-
-				dataQueue->writeChannel(buffer, channelMap[ch], ch, numSamples, timestamp);
-				samplesWritten+=numSamples;
-
-			}
-
-		}
-
-		if (!setFirstBlock)
-		{
-			bool shouldSetFlag = true;
-			for (int chan = 0; chan < channelMap.size(); ++chan)
-			{
-				if (!validBlocks[chan])
-				{
-					shouldSetFlag = false;
-					break;
-				}
-			}
-			if (shouldSetFlag)
-			{
-				recordThread->setFirstBlockFlag(true);
-				setFirstBlock = true;
-			}
-		}
-
-	}
-
+    eventQueue->addEvent (packet, sampleNumber, -1);
 }
 
-// called by process method
-bool RecordNode::isFirstChannelInRecordedSubprocessor(int ch)
-{
-	return std::find(startRecChannels.begin(), startRecChannels.end(), ch) != startRecChannels.end();
-}
+void RecordNode::process (AudioBuffer<float>& buffer)
 
-// called by ProcessorGraph::connectProcessors
-void RecordNode::registerProcessor(const GenericProcessor* sourceNode)
 {
-	settings.numInputs += sourceNode->getNumOutputs();
-	setPlayConfigDetails(getNumInputs(), getNumOutputs(), 44100.0, 128);
-	recordEngine->registerProcessor(sourceNode);
-}
+    isProcessing = true;
 
-// not called
-void RecordNode::registerSpikeSource(const GenericProcessor *processor)
-{
-	recordEngine->registerSpikeSource(processor);
-}
+    checkForEvents (recordSpikes);
 
-// not called
-int RecordNode::addSpikeElectrode(const SpikeChannel *elec)
-{
-	spikeChannelArray.add(new SpikeChannel(*elec));
-	recordEngine->addSpikeElectrode(spikeElectrodeIndex, elec);
-	return spikeElectrodeIndex++;
+    if (isRecording)
+    {
+        if (! setFirstBlock)
+        {
+            MidiBuffer& eventBuffer = *AccessClass::ExternalProcessorAccessor::getMidiBuffer (this);
+            HeapBlock<char> data;
+
+            size_t dataSize =
+                SystemEvent::fillTimestampSyncTextData (
+                    data,
+                    this,
+                    0,
+                    CoreServices::getSystemTime(),
+                    -1.0,
+                    true);
+
+            handleTimestampSyncTexts (EventPacket (data, int (dataSize)));
+
+            for (auto stream : getDataStreams())
+            {
+                const uint16 streamId = stream->getStreamId();
+
+                int64 firstSampleNumberInBlock = getFirstSampleNumberForBlock (streamId);
+
+                MidiBuffer& eventBuffer = *AccessClass::ExternalProcessorAccessor::getMidiBuffer (this);
+                HeapBlock<char> data;
+
+                GenericProcessor* src = AccessClass::getProcessorGraph()->getProcessorWithNodeId (getDataStream (streamId)->getSourceNodeId());
+
+                size_t dataSize = SystemEvent::fillTimestampSyncTextData (data, src, streamId, firstSampleNumberInBlock, -1.0, false);
+
+                handleTimestampSyncTexts (EventPacket (data, int (dataSize)));
+            }
+        }
+
+        bool fifoAlmostFull = false;
+
+        int streamIndex = -1;
+        int channelIndex = -1;
+
+        for (auto stream : dataStreams)
+        {
+            streamIndex++;
+
+            // Use pre-computed array size to avoid JSON lookup on every call
+            int recordChanCount = (streamSourceChannels[streamIndex] != nullptr)
+                                      ? streamSourceChannels[streamIndex]->size()
+                                      : 0;
+
+            if (recordChanCount == 0)
+                continue;
+
+            const uint16 streamId = stream->getStreamId();
+            const String streamKey = stream->getKey();
+
+            uint32 numSamples = getNumSamplesInBlock (streamId);
+
+            int64 sampleNumber = getFirstSampleNumberForBlock (streamId);
+
+            double first, second;
+
+            // Skip if no queue for this stream (no recorded channels)
+            if (dataQueues[streamIndex] == nullptr)
+            {
+                channelIndex += recordChanCount;
+                continue;
+            }
+
+            if (numSamples > 0)
+            {
+                if (! synchronizer.streamGeneratesTimestamps (streamKey))
+                {
+                    first = synchronizer.convertSampleNumberToTimestamp (streamKey, sampleNumber);
+                    second = synchronizer.convertSampleNumberToTimestamp (streamKey, sampleNumber + 1);
+                }
+                else
+                {
+                    first = getFirstTimestampForBlock (streamId);
+                    second = first + 1 / stream->getSampleRate();
+                    synchronizer.setHardwareTimestamp (sampleNumber, first, streamKey);
+                }
+                // Each per-stream queue has only 1 timestamp stream (index 0)
+                dataQueues[streamIndex]->writeSynchronizedTimestamps (
+                    first,
+                    second - first,
+                    0, // timestamp stream index within this queue
+                    numSamples);
+            }
+
+            if (numSamples > 0 && recordChanCount > 0 && streamSourceChannels[streamIndex] != nullptr)
+            {
+                // Batch write all channels at once using pre-computed source channels
+                fifoUsage[streamId] = dataQueues[streamIndex]->writeAllChannels (
+                    buffer,
+                    *streamSourceChannels[streamIndex],
+                    numSamples,
+                    sampleNumber);
+            }
+            else
+            {
+                fifoUsage[streamId] = 0.0f;
+            }
+
+            channelIndex += recordChanCount;
+
+            if (fifoUsage[streamId] > 0.9)
+                fifoAlmostFull = true;
+
+            samplesWritten += numSamples;
+        }
+
+        if (fifoAlmostFull)
+        {
+            CoreServices::setRecordingStatus (false);
+
+            if (headlessMode)
+            {
+                LOGC ("Record Buffer Warning: The recording buffer has reached capacity. Stopping recording to prevent data corruption.\n\n \
+                        To address the issue, you can try reducing the number of simultaneously recorded channels or \
+                        using multiple Record Nodes to distribute data writing across more than one drive.");
+            }
+            else
+            {
+                MessageManager::callAsync ([this]
+                                           { AlertWindow::showMessageBoxAsync (AlertWindow::AlertIconType::WarningIcon,
+                                                                               "Record Buffer Warning",
+                                                                               "The recording buffer has reached capacity. Stopping recording to prevent data corruption. \n\n"
+                                                                               "To address the issue, you can try reducing the number of simultaneously recorded channels or "
+                                                                               "using multiple Record Nodes to distribute data writing across more than one drive.",
+                                                                               "OK"); });
+            }
+        }
+
+        if (! setFirstBlock)
+        {
+            recordThread->setFirstBlockFlag (true);
+            setFirstBlock = true;
+        }
+    }
 }
 
 // called in RecordNode::handleSpike
-void RecordNode::writeSpike(const SpikeEvent *spike, const SpikeChannel *spikeElectrode)
+void RecordNode::writeSpike (const Spike* spike, const SpikeChannel* spikeElectrode)
 {
-	//if (isRecording && shouldRecord)
-	if (true)
-	{
-		int electrodeIndex = getSpikeChannelIndex(spikeElectrode->getSourceIndex(), spikeElectrode->getSourceNodeID(), spikeElectrode->getSubProcessorIdx());
-		
-		if (electrodeIndex >= 0)
-			spikeQueue->addEvent(*spike, spike->getTimestamp(), electrodeIndex);
-	}
+    int electrodeIndex = getIndexOfMatchingChannel (spikeElectrode);
+
+    if (electrodeIndex >= 0)
+        spikeQueue->addEvent (*spike, spike->getSampleNumber(), electrodeIndex);
 }
 
-// FileNameComponent listener
-void RecordNode::filenameComponentChanged(FilenameComponent *fnc)
+void RecordNode::timerCallback()
 {
+    updateSyncMonitors();
+}
 
-	dataDirectory = fnc->getCurrentFile();
-	newDirectoryNeeded = true;
+void RecordNode::updateSyncMonitors()
+{
+    for (auto stream : dataStreams)
+    {
+        const uint16 streamId = stream->getStreamId();
+        const String streamKey = stream->getKey();
+
+        RecordNodeEditor* editor = (RecordNodeEditor*) getEditor();
+
+        editor->setStreamStartTime (streamId, synchronizer.isStreamSynced (streamKey), synchronizer.getStartTime (streamKey));
+        editor->setLastSyncEvent (streamId, synchronizer.isStreamSynced (streamKey), synchronizer.getLastSyncEvent (streamKey));
+        editor->setSyncAccuracy (streamId, synchronizer.isStreamSynced (streamKey), synchronizer.getAccuracy (streamKey));
+    }
 }
 
 // not called?
 float RecordNode::getFreeSpace() const
 {
-	return 1.0f - float(dataDirectory.getBytesFreeOnVolume()) / float(dataDirectory.getVolumeTotalSize());
+    return 1.0f - float (dataDirectory.getBytesFreeOnVolume()) / float (dataDirectory.getVolumeTotalSize());
 }
 
-// not called?
-void RecordNode::registerRecordEngine(RecordEngine *engine)
+float RecordNode::getFreeSpaceKilobytes() const
 {
-	engineArray.add(engine);
+    return dataDirectory.getBytesFreeOnVolume() / 1024.0f;
 }
 
-// not called?
-void RecordNode::clearRecordEngines()
+int RecordNode::getTotalRecordedStreams()
 {
-	engineArray.clear();
+    int numStreams = 0;
+
+    for (auto stream : dataStreams)
+    {
+        for (auto ch : stream->getContinuousChannels())
+        {
+            if (ch->isRecorded)
+            {
+                numStreams++;
+                break;
+            }
+        }
+    }
+
+    return numStreams;
+}
+
+void RecordNode::saveCustomParametersToXml (XmlElement* xml)
+{
+    if (! headlessMode)
+    {
+        RecordNodeEditor* recordNodeEditor = (RecordNodeEditor*) getEditor();
+        xml->setAttribute ("fifoMonitorsVisible", recordNodeEditor->fifoDrawerButton->getToggleState());
+    }
+
+    for (auto stream : dataStreams)
+    {
+        auto* streamSyncStatusNode = xml->createNewChildElement ("SYNC_STATUS");
+        const String streamKey = stream->getKey();
+        streamSyncStatusNode->setAttribute ("streamKey", streamKey);
+
+        String statusString = "OFF";
+        switch (synchronizer.getStatus (streamKey))
+        {
+            case SyncStatus::OFF:
+                statusString = "OFF";
+                break;
+            case SyncStatus::SYNCING:
+                statusString = "NOT_SYNCED";
+                break;
+            case SyncStatus::SYNCED:
+                statusString = "SYNCED_TO_MAIN";
+                break;
+            case SyncStatus::HARDWARE_SYNCED:
+                statusString = "HARDWARE_SYNCED";
+                break;
+            case SyncStatus::HARP_DETECTING:
+                statusString = "HARP_DETECTING";
+                break;
+            case SyncStatus::HARP_CLOCK:
+                statusString = "HARP_SYNCED";
+                break;
+            default:
+                statusString = "NONE";
+                break;
+        }
+
+        streamSyncStatusNode->setAttribute ("status", statusString);
+    }
+}
+
+void RecordNode::loadCustomParametersFromXml (XmlElement* xml)
+{
+    if (xml->hasAttribute ("fifoMonitorsVisible"))
+    {
+        if (! headlessMode)
+        {
+            RecordNodeEditor* recordNodeEditor = (RecordNodeEditor*) getEditor();
+            if (! xml->getBoolAttribute ("fifoMonitorsVisible"))
+                recordNodeEditor->fifoDrawerButton->triggerClick();
+        }
+    }
 }

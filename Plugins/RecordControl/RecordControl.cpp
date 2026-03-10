@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -18,96 +18,73 @@
 
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
 */
 
-
-#include <stdio.h>
 #include "RecordControl.h"
 
-
 RecordControl::RecordControl()
-    : GenericProcessor  ("Record Control")
-    , triggerChannel    (0)
-{
-    setProcessorType (PROCESSOR_TYPE_UTILITY);
-}
-
-
-RecordControl::~RecordControl()
+    : GenericProcessor ("Record Control")
 {
 }
 
+void RecordControl::registerParameters()
+{
+    addCategoricalParameter (Parameter::PROCESSOR_SCOPE,
+                             "trigger_type",
+                             "Trigger type",
+                             "Determines whether recording state is set or toggled by an incoming event",
+                             { "Edge set", "Edge toggle" },
+                             0);
+
+    addCategoricalParameter (Parameter::PROCESSOR_SCOPE,
+                             "edge",
+                             "Edge",
+                             "Determines whether recording state is changed by rising or falling events",
+                             { "Rising", "Falling" },
+                             0);
+
+    addTtlLineParameter (Parameter::STREAM_SCOPE,
+                         "trigger_line",
+                         "Trigger line",
+                         "The TTL line that triggers a change in recording state",
+                         16);
+}
 
 AudioProcessorEditor* RecordControl::createEditor()
 {
-    editor = new RecordControlEditor (this, true);
-    return editor;
+    editor = std::make_unique<RecordControlEditor> (this);
+    return editor.get();
 }
 
-
-void RecordControl::setParameter (int parameterIndex, float newValue)
+void RecordControl::process (AudioBuffer<float>& buffer)
 {
-    if (parameterIndex == 0)
-    {
-		triggerEvent = static_cast<int>(newValue);
-    }
-	else if (parameterIndex == 1)
-	{
-		triggerChannel = static_cast<int>(newValue);
-	}
-    else if (parameterIndex == 2)
-    {
-        triggerType = (Types)((int)newValue - 1);
-    }
-    else if (parameterIndex == 3)
-    {
-        triggerEdge = (Edges)((int)newValue - 1);
-    }
+    checkForEvents();
 }
 
-
-bool RecordControl::enable()
+void RecordControl::handleTTLEvent (TTLEventPtr event)
 {
-    return true;
-}
+    DataStream* stream = getDataStream (event->getStreamId());
 
-
-void RecordControl::process (AudioSampleBuffer& buffer)
-{
-    checkForEvents ();
-}
-
-
-void RecordControl::handleEvent (const EventChannel* eventInfo, const MidiMessage& event, int)
-{
-	if (triggerEvent < 0) return;
-    if (eventInfo->getChannelType() == EventChannel::TTL && eventInfo == eventChannelArray[triggerEvent])
+    if (event->getLine() == (int ((*stream)["trigger_line"])))
     {
-		TTLEventPtr ttl = TTLEvent::deserializeFromMessage(event, eventInfo);
-		if (ttl->getChannel() == triggerChannel)
-		{
-			int eventId = ttl->getState() ? 1 : 0;
-			int edge = triggerEdge == RISING ? 1 : 0;
-
-			const MessageManagerLock mmLock;
-
-			if (triggerType == SET)
-			{
-				if (eventId == edge)
-				{
-					CoreServices::setRecordingStatus(true);
-				}
-				else
-				{
-					CoreServices::setRecordingStatus(false);
-				}
-			}
-			else if (triggerType == TOGGLE && eventId == edge)
-			{
-				CoreServices::setRecordingStatus(!CoreServices::getRecordingStatus());
-			}
-		}
+        if (int (getParameter ("trigger_type")->getValue()) == 0) // edge set
+        {
+            if (event->getState() == bool (getParameter ("edge")->getValue()))
+            {
+                CoreServices::setRecordingStatus (false);
+            }
+            else
+            {
+                CoreServices::setRecordingStatus (true);
+            }
+        }
+        else // edge toggle
+        {
+            if (event->getState() != bool (getParameter ("edge")->getValue()))
+            {
+                CoreServices::setRecordingStatus (! CoreServices::getRecordingStatus());
+            }
+        }
     }
 }
-
-

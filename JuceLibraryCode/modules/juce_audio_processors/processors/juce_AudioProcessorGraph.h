@@ -1,29 +1,39 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-#ifndef JUCE_AUDIOPROCESSORGRAPH_H_INCLUDED
-#define JUCE_AUDIOPROCESSORGRAPH_H_INCLUDED
+namespace juce
+{
 
 //==============================================================================
 /**
@@ -38,9 +48,11 @@
 
     To play back a graph through an audio device, you might want to use an
     AudioProcessorPlayer object.
+
+    @tags{Audio}
 */
 class JUCE_API  AudioProcessorGraph   : public AudioProcessor,
-                                        private AsyncUpdater
+                                        public ChangeBroadcaster
 {
 public:
     //==============================================================================
@@ -50,7 +62,50 @@ public:
     /** Destructor.
         Any processor objects that have been added to the graph will also be deleted.
     */
-    ~AudioProcessorGraph();
+    ~AudioProcessorGraph() override;
+
+    /** Each node in the graph has a UID of this type. */
+    struct NodeID
+    {
+        constexpr NodeID() = default;
+        explicit constexpr NodeID (uint32 i) : uid (i) {}
+
+        uint32 uid = 0;
+
+        constexpr bool operator== (const NodeID& other) const noexcept    { return uid == other.uid; }
+        constexpr bool operator!= (const NodeID& other) const noexcept    { return uid != other.uid; }
+        constexpr bool operator<  (const NodeID& other) const noexcept    { return uid <  other.uid; }
+    };
+
+    //==============================================================================
+    /** A special index that represents the midi channel of a node.
+
+        This is used as a channel index value if you want to refer to the midi input
+        or output instead of an audio channel.
+    */
+    // <Open-Ephys>
+    // Modified by Open-Ephys.
+    // enum { midiChannelIndex = 0x1000 };
+    enum { midiChannelIndex = 0x8000 };
+
+    //==============================================================================
+    /**
+        Represents an input or output channel of a node in an AudioProcessorGraph.
+    */
+    class NodeAndChannel
+    {
+        constexpr auto tie() const { return std::tie (nodeID, channelIndex); }
+
+    public:
+        NodeID nodeID;
+        int channelIndex;
+
+        constexpr bool isMIDI() const noexcept                                    { return channelIndex == midiChannelIndex; }
+
+        constexpr bool operator== (const NodeAndChannel& other) const noexcept    { return tie() == other.tie(); }
+        constexpr bool operator!= (const NodeAndChannel& other) const noexcept    { return tie() != other.tie(); }
+        constexpr bool operator<  (const NodeAndChannel& other) const noexcept    { return tie() <  other.tie(); }
+    };
 
     //==============================================================================
     /** Represents one of the nodes, or processors, in an AudioProcessorGraph.
@@ -64,10 +119,10 @@ public:
         /** The ID number assigned to this node.
             This is assigned by the graph that owns it, and can't be changed.
         */
-        const uint32 nodeId;
+        const NodeID nodeID;
 
         /** The actual processor object that this node represents. */
-        AudioProcessor* getProcessor() const noexcept           { return processor; }
+        AudioProcessor* getProcessor() const noexcept           { return processor.get(); }
 
         /** A set of user-definable properties that are associated with this node.
 
@@ -78,21 +133,56 @@ public:
         NamedValueSet properties;
 
         //==============================================================================
+        /** Returns if the node is bypassed or not. */
+        bool isBypassed() const noexcept
+        {
+            if (processor != nullptr)
+            {
+                if (auto* bypassParam = processor->getBypassParameter())
+                    return ! approximatelyEqual (bypassParam->getValue(), 0.0f);
+            }
+
+            return bypassed;
+        }
+
+        /** Tell this node to bypass processing. */
+        void setBypassed (bool shouldBeBypassed) noexcept
+        {
+            if (processor != nullptr)
+            {
+                if (auto* bypassParam = processor->getBypassParameter())
+                    bypassParam->setValueNotifyingHost (shouldBeBypassed ? 1.0f : 0.0f);
+            }
+
+            bypassed = shouldBeBypassed;
+        }
+
+        //==============================================================================
         /** A convenient typedef for referring to a pointer to a node object. */
-        typedef ReferenceCountedObjectPtr<Node> Ptr;
+        using Ptr = ReferenceCountedObjectPtr<Node>;
+
+        /** @internal
+
+            Returns true if setBypassed (true) was called on this node.
+            This behaviour is different from isBypassed(), which may additionally return true if
+            the node has a bypass parameter that is not set to 0.
+        */
+        bool userRequestedBypass() const { return bypassed; }
+
+        /** @internal
+
+            To create a new node, use AudioProcessorGraph::addNode.
+        */
+        Node (NodeID n, std::unique_ptr<AudioProcessor> p) noexcept
+            : nodeID (n), processor (std::move (p))
+        {
+            jassert (processor != nullptr);
+        }
 
     private:
         //==============================================================================
-        friend class AudioProcessorGraph;
-
-        const ScopedPointer<AudioProcessor> processor;
-        bool isPrepared;
-
-        Node (uint32 nodeId, AudioProcessor*) noexcept;
-
-        void setParentGraph (AudioProcessorGraph*) const;
-        void prepare (double newSampleRate, int newBlockSize, AudioProcessorGraph*, ProcessingPrecision);
-        void unprepare();
+        std::unique_ptr<AudioProcessor> processor;
+        std::atomic<bool> bypassed { false };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Node)
     };
@@ -104,65 +194,83 @@ public:
     */
     struct JUCE_API  Connection
     {
-    public:
         //==============================================================================
-        Connection (uint32 sourceNodeId, int sourceChannelIndex,
-                    uint32 destNodeId, int destChannelIndex) noexcept;
+        constexpr Connection() = default;
+        constexpr Connection (NodeAndChannel sourceIn, NodeAndChannel destinationIn) noexcept
+            : source (sourceIn), destination (destinationIn) {}
+
+        constexpr Connection (const Connection&) = default;
+        constexpr Connection& operator= (const Connection&) = default;
+
+        constexpr bool operator== (const Connection& other) const noexcept
+        {
+            return source == other.source && destination == other.destination;
+        }
+
+        constexpr bool operator!= (const Connection& other) const noexcept
+        {
+            return ! operator== (other);
+        }
+
+        constexpr bool operator<  (const Connection& other) const noexcept
+        {
+            const auto tie = [] (auto& x)
+            {
+                return std::tie (x.source.nodeID,
+                                 x.destination.nodeID,
+                                 x.source.channelIndex,
+                                 x.destination.channelIndex);
+            };
+            return tie (*this) < tie (other);
+        }
 
         //==============================================================================
-        /** The ID number of the node which is the input source for this connection.
-            @see AudioProcessorGraph::getNodeForId
-        */
-        uint32 sourceNodeId;
+        /** The channel and node which is the input source for this connection. */
+        NodeAndChannel source { {}, 0 };
 
-        /** The index of the output channel of the source node from which this
-            connection takes its data.
+        /** The channel and node which is the input source for this connection. */
+        NodeAndChannel destination { {}, 0 };
+    };
 
-            If this value is the special number AudioProcessorGraph::midiChannelIndex, then
-            it is referring to the source node's midi output. Otherwise, it is the zero-based
-            index of an audio output channel in the source node.
-        */
-        int sourceChannelIndex;
+    //==============================================================================
+    /** Indicates how the graph should be updated after a change.
 
-        /** The ID number of the node which is the destination for this connection.
-            @see AudioProcessorGraph::getNodeForId
-        */
-        uint32 destNodeId;
-
-        /** The index of the input channel of the destination node to which this
-            connection delivers its data.
-
-            If this value is the special number AudioProcessorGraph::midiChannelIndex, then
-            it is referring to the destination node's midi input. Otherwise, it is the zero-based
-            index of an audio input channel in the destination node.
-        */
-        int destChannelIndex;
-
-    private:
-        //==============================================================================
-        JUCE_LEAK_DETECTOR (Connection)
+        If you need to make lots of changes to a graph (e.g. lots of separate calls
+        to addNode, addConnection etc.) you can avoid rebuilding the graph on each
+        change by using the async update kind.
+    */
+    enum class UpdateKind
+    {
+        sync,   ///< Graph should be rebuilt immediately after modification.
+        async,  ///< Graph rebuild should be delayed. If you make several changes to the graph
+                ///< inside the same call stack, these changes will be applied in one go.
+        none    ///< Graph should not be rebuilt automatically. Use rebuild() to trigger a graph
+                ///< rebuild.
     };
 
     //==============================================================================
     /** Deletes all nodes and connections from this graph.
         Any processor objects in the graph will be deleted.
     */
-    void clear();
+    void clear (UpdateKind = UpdateKind::sync);
+
+    /** Returns the array of nodes in the graph. */
+    const ReferenceCountedArray<Node>& getNodes() const noexcept;
 
     /** Returns the number of nodes in the graph. */
-    int getNumNodes() const noexcept                                { return nodes.size(); }
+    int getNumNodes() const noexcept                                { return getNodes().size(); }
 
     /** Returns a pointer to one of the nodes in the graph.
         This will return nullptr if the index is out of range.
         @see getNodeForId
     */
-    Node* getNode (const int index) const noexcept                  { return nodes [index]; }
+    Node::Ptr getNode (int index) const noexcept                    { return getNodes()[index]; }
 
     /** Searches the graph for a node with the given ID number and returns it.
         If no such node was found, this returns nullptr.
         @see getNode
     */
-    Node* getNodeForId (const uint32 nodeId) const;
+    Node* getNodeForId (NodeID) const;
 
     /** Adds a node to the graph.
 
@@ -170,92 +278,81 @@ public:
         added a processor to the graph, the graph owns it and will delete it later when
         it is no longer needed.
 
-        The optional nodeId parameter lets you specify an ID to use for the node, but
-        if the value is already in use, this new node will overwrite the old one.
+        The optional nodeId parameter lets you specify a unique ID to use for the node.
+        If the value is already in use, this method will fail and return an empty node.
 
         If this succeeds, it returns a pointer to the newly-created node.
     */
-    Node* addNode (AudioProcessor* newProcessor, uint32 nodeId = 0);
+    Node::Ptr addNode (std::unique_ptr<AudioProcessor> newProcessor, std::optional<NodeID> nodeId = std::nullopt, UpdateKind = UpdateKind::sync);
 
     /** Deletes a node within the graph which has the specified ID.
-
         This will also delete any connections that are attached to this node.
     */
-    bool removeNode (uint32 nodeId);
+    Node::Ptr removeNode (NodeID, UpdateKind = UpdateKind::sync);
 
-    /** Deletes a node within the graph which has the specified ID.
-
+    /** Deletes a node within the graph.
         This will also delete any connections that are attached to this node.
-     */
-    bool removeNode (Node* node);
-
-    //==============================================================================
-    /** Returns the number of connections in the graph. */
-    int getNumConnections() const                                       { return connections.size(); }
-
-    /** Returns a pointer to one of the connections in the graph. */
-    const Connection* getConnection (int index) const                   { return connections [index]; }
-
-    /** Searches for a connection between some specified channels.
-        If no such connection is found, this returns nullptr.
     */
-    const Connection* getConnectionBetween (uint32 sourceNodeId,
-                                            int sourceChannelIndex,
-                                            uint32 destNodeId,
-                                            int destChannelIndex) const;
+    Node::Ptr removeNode (Node*, UpdateKind = UpdateKind::sync);
 
-    /** Returns true if there is a connection between any of the channels of
+    /** Returns the list of connections in the graph. */
+    std::vector<Connection> getConnections() const;
+
+    /** Returns true if the given connection exists. */
+    bool isConnected (const Connection&) const noexcept;
+
+    /** Returns true if there is a direct connection between any of the channels of
         two specified nodes.
     */
-    bool isConnected (uint32 possibleSourceNodeId,
-                      uint32 possibleDestNodeId) const;
+    bool isConnected (NodeID possibleSourceNodeID, NodeID possibleDestNodeID) const noexcept;
+
+    /** Does a recursive check to see if there's a direct or indirect series of connections
+        between these two nodes.
+    */
+    bool isAnInputTo (const Node& source, const Node& destination) const noexcept;
+
+    /** Does a recursive check to see if there's a direct or indirect series of connections
+        between these two nodes.
+    */
+    bool isAnInputTo (NodeID source, NodeID destination) const noexcept;
 
     /** Returns true if it would be legal to connect the specified points. */
-    bool canConnect (uint32 sourceNodeId, int sourceChannelIndex,
-                     uint32 destNodeId, int destChannelIndex) const;
+    bool canConnect (const Connection&) const;
 
     /** Attempts to connect two specified channels of two nodes.
 
         If this isn't allowed (e.g. because you're trying to connect a midi channel
         to an audio one or other such nonsense), then it'll return false.
     */
-    bool addConnection (uint32 sourceNodeId, int sourceChannelIndex,
-                        uint32 destNodeId, int destChannelIndex);
+    bool addConnection (const Connection&, UpdateKind = UpdateKind::sync);
 
-    /** Deletes the connection with the specified index. */
-    void removeConnection (int index);
-
-    /** Deletes any connection between two specified points.
-        Returns true if a connection was actually deleted.
-    */
-    bool removeConnection (uint32 sourceNodeId, int sourceChannelIndex,
-                           uint32 destNodeId, int destChannelIndex);
+    /** Deletes the given connection. */
+    bool removeConnection (const Connection&, UpdateKind = UpdateKind::sync);
 
     /** Removes all connections from the specified node. */
-    bool disconnectNode (uint32 nodeId);
+    bool disconnectNode (NodeID, UpdateKind = UpdateKind::sync);
 
     /** Returns true if the given connection's channel numbers map on to valid
         channels at each end.
         Even if a connection is valid when created, its status could change if
         a node changes its channel config.
     */
-    bool isConnectionLegal (const Connection* connection) const;
+    bool isConnectionLegal (const Connection&) const;
 
     /** Performs a sanity checks of all the connections.
 
         This might be useful if some of the processors are doing things like changing
         their channel counts, which could render some connections obsolete.
     */
-    bool removeIllegalConnections();
+    bool removeIllegalConnections (UpdateKind = UpdateKind::sync);
 
-    //==============================================================================
-    /** A special number that represents the midi channel of a node.
+    /** Rebuilds the graph if necessary.
 
-        This is used as a channel index value if you want to refer to the midi input
-        or output instead of an audio channel.
+        This function will only ever rebuild the graph on the main thread. If this function is
+        called from another thread, the rebuild request will be dispatched asynchronously to the
+        main thread.
     */
-    static const int midiChannelIndex;
-
+    void rebuild();
 
     //==============================================================================
     /** A special type of AudioProcessor that can live inside an AudioProcessorGraph
@@ -306,8 +403,8 @@ public:
         bool isOutput() const noexcept;
 
         //==============================================================================
-        AudioGraphIOProcessor (const IODeviceType type);
-        ~AudioGraphIOProcessor();
+        AudioGraphIOProcessor (IODeviceType);
+        ~AudioGraphIOProcessor() override;
 
         const String getName() const override;
         void fillInPluginDescription (PluginDescription&) const override;
@@ -338,11 +435,7 @@ public:
 
     private:
         const IODeviceType type;
-        AudioProcessorGraph* graph;
-
-        //==============================================================================
-        template <typename floatType>
-        void processAudio (AudioBuffer<floatType>& buffer, MidiBuffer& midiMessages);
+        AudioProcessorGraph* graph = nullptr;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioGraphIOProcessor)
     };
@@ -357,7 +450,6 @@ public:
 
     void reset() override;
     void setNonRealtime (bool) noexcept override;
-    void setPlayHead (AudioPlayHead*) override;
 
     double getTailLengthSeconds() const override;
     bool acceptsMidi() const override;
@@ -368,39 +460,16 @@ public:
     int getNumPrograms() override                           { return 0; }
     int getCurrentProgram() override                        { return 0; }
     void setCurrentProgram (int) override                   { }
-    const String getProgramName (int) override              { return String(); }
+    const String getProgramName (int) override              { return {}; }
     void changeProgramName (int, const String&) override    { }
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    bool isPlaying;
-
 private:
-    //==============================================================================
-    template <typename floatType>
-    void processAudio (AudioBuffer<floatType>& buffer, MidiBuffer& midiMessages);
-
-    //==============================================================================
-    ReferenceCountedArray<Node> nodes;
-    OwnedArray<Connection> connections;
-    uint32 lastNodeId;
-    OwnedArray<MidiBuffer> midiBuffers;
-    Array<void*> renderingOps;
-
-    friend class AudioGraphIOProcessor;
-    struct AudioProcessorGraphBufferHelpers;
-    ScopedPointer<AudioProcessorGraphBufferHelpers> audioBuffers;
-
-    MidiBuffer* currentMidiInputBuffer;
-    MidiBuffer currentMidiOutputBuffer;
-
-    void handleAsyncUpdate() override;
-    void clearRenderingSequence();
-    void buildRenderingSequence();
-    bool isAnInputTo (uint32 possibleInputId, uint32 possibleDestinationId, int recursionCheck) const;
+    class Pimpl;
+    std::unique_ptr<Pimpl> pimpl;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioProcessorGraph)
 };
 
-
-#endif   // JUCE_AUDIOPROCESSORGRAPH_H_INCLUDED
+} // namespace juce

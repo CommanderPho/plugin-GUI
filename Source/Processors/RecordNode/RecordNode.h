@@ -1,51 +1,94 @@
-//This prevents include loops. We recommend changing the macro to a name suitable for your plugin
+/*
+    ------------------------------------------------------------------
+
+    This file is part of the Open Ephys GUI
+    Copyright (C) 2024 Open Ephys
+
+    ------------------------------------------------------------------
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+*/
+
 #ifndef RECORDNODE_H_DEFINED
 #define RECORDNODE_H_DEFINED
 
-#include <chrono>
-#include <math.h>
 #include <algorithm>
-#include <memory>
+#include <chrono>
 #include <map>
+#include <math.h>
+#include <memory>
 
 #include "../../../JuceLibraryCode/JuceHeader.h"
+#include "../../TestableExport.h"
+#include "../../Utils/Utils.h"
 #include "../GenericProcessor/GenericProcessor.h"
+#include "../Synchronizer/Synchronizer.h"
+#include "DataQueue.h"
 #include "RecordNodeEditor.h"
 #include "RecordThread.h"
-#include "DataQueue.h"
-#include "Synchronizer.h"
-#include "../../Utils/Utils.h"
 
-//#include "taskflow/taskflow.hpp"
+#include "DiskMonitor/DiskSpaceChecker.h"
 
-#define WRITE_BLOCK_LENGTH		1024
-#define DATA_BUFFER_NBLOCKS		300
-#define EVENT_BUFFER_NEVENTS	512
-#define SPIKE_BUFFER_NSPIKES	512
+#define DATA_BUFFER_NBLOCKS 300
+#define EVENT_BUFFER_NEVENTS 200000
+#define SPIKE_BUFFER_NSPIKES 200000
 
-#define NIDAQ_BIT_VOLTS			0.001221f
-#define NPX_BIT_VOLTS			0.195f
-#define MAX_BUFFER_SIZE			40960
-#define CHANNELS_PER_THREAD		384
-
+/**
+	Class used internally by the RecordNode to count the number of incoming events
+	Primarily useful for debugging purposes
+*/
 class EventMonitor
 {
 public:
+    /* Constructor */
+    EventMonitor();
 
-	EventMonitor();
-	~EventMonitor();
+    /* Destructor */
+    ~EventMonitor();
 
-	int receivedEvents;
+    /* Print information about incoming events.*/
+    void displayStatus();
 
-	void displayStatus();
+    /** Reset counts */
+    void reset();
 
+    /* Counts the total number of events received. */
+    int receivedEvents;
+
+    /* Counts the total number of spikes received */
+    int receivedSpikes;
+
+    /* Counts the total of number of events sent to the recording buffer */
+    int bufferedEvents;
+
+    /* Counts the total of number of events sent to the recording buffer */
+    int bufferedSpikes;
 };
 
-class RecordNode : public GenericProcessor, public FilenameComponentListener
+/**
+	A specialized processor that saves data from the signal chain
+
+	Sends data to RecordEngines, which handle the file creation / disk writing
+
+	@see: RecordThread, RecordEngine
+*/
+class TESTABLE RecordNode : public GenericProcessor,
+                            public SynchronizingProcessor,
+                            public Timer
 {
-
 public:
-
     /** Constructor
       - Creates: DataQueue, EventQueue, SpikeQueue, Synchronizer,
         RecordThread, EventMonitor
@@ -53,194 +96,212 @@ public:
       - Gets the Recording Directory from the control panel
       - Sets a bunch of internal variables
      */
-	RecordNode();
-    
-    /** Destructor
-            - Doesn't need to delete anything manually
-     */
-	~RecordNode();
+    RecordNode();
 
-	/** Update DataQueue block size when Audio Settings buffer size changes */
-	void updateBlockSize(int newBlockSize);
+    /** Destructor */
+    ~RecordNode();
 
-    /** If messageCenter event channel is not present in EventChannelArray, add it*/
-	void connectToMessageCenter();
+    /** Register parameters */
+    void registerParameters() override;
 
-    /** Need to remove message center event channel after recording*/
-    void disconnectMessageCenter();
+    /** Initialize */
+    void initialize (bool signalChainIsLoading) override;
 
-	void updateRecordChannelIndexes();
+    /** Respond to parameter value changes */
+    void parameterValueChanged (Parameter* p) override;
 
-	AudioProcessorEditor* createEditor() override;
-	bool hasEditor() const override { return true; }
+    /** Allow configuration via OpenEphysHttpServer */
+    String handleConfigMessage (const String& msg) override;
 
-	void addSpecialProcessorChannels(Array<EventChannel*>& channels);
+    /** Writes TEXT messages sent from the MessageCenter to disk */
+    void handleBroadcastMessage (const String& msg, const int64 messageSystemTime) override;
 
-	void updateSubprocessorMap();
-	void setMasterSubprocessor(int srcIdx, int subProcIdx);
-	bool isMasterSubprocessor(int srcIdx, int subProcIdx);
-	void setSyncChannel(int srcIdx, int subProcIdx, int channel);
-	int getSyncChannel(int srcIdx, int subProcIdx);
+    /** Creates a custom editor */
+    AudioProcessorEditor* createEditor() override;
 
-	void updateSettings() override;
-    bool enable() override;
-	bool disable() override;
-	int getNumSubProcessors() const override;
+    /* Updates the RecordNode settings*/
+    void updateSettings() override;
 
-	void prepareToPlay(double sampleRate, int estimatedSamplesPerBlock);
-	void startRecording() override;
+    /* Called at start of acquisition; configures the associated RecordEngine*/
+    bool startAcquisition() override;
 
-	String generateDirectoryName();
-	void createNewDirectory();
-    void filenameComponentChanged(FilenameComponent *);
+    /* Called at end of acquisition */
+    bool stopAcquisition() override;
+
+    /* Called at start of recording; launches the RecordThread*/
+    void startRecording() override;
+
+    /** Called by RecordThread after opening files */
+    void notifyRecordThreadFilesOpened();
+
+    /* Called at end of recording; stops the RecordThread*/
+    void stopRecording() override;
+
+    /* Generates the name for the new recording directory*/
+    String generateDirectoryName();
+
+    /* Creates a new recording directory*/
+    void createNewDirectory (bool resetCounters = false);
+
+    /* Generates a date string to be used in the directory name*/
     String generateDateString() const;
-	int getExperimentNumber() const;
-	int getRecordingNumber() const;
 
-	void updateChannelStates(int srcIndex, int subProcIdx, std::vector<bool> enabled);
+    /* Returns the "experiment" count (number of times that acquisition was stopped and re-started)*/
+    int getExperimentNumber() const;
 
-	bool isFirstChannelInRecordedSubprocessor(int channel);
+    /* Returns the "recording" count (number of times that recording was stopped and re-started)*/
+    int getRecordingNumber() const;
 
-	void process(AudioSampleBuffer& buffer) override;
+    /** Copies incoming data to the record buffer, if recording is active*/
+    void process (AudioBuffer<float>& buffer) override;
 
-	void stopRecording() override;
+    /** Returns a vector of available record engines*/
+    std::vector<RecordEngineManager*> getAvailableRecordEngines();
 
-	void setParameter(int parameterIndex, float newValue) override;
+    /** Gets the engine ID for this record node*/
+    String getEngineId();
 
-	std::vector<RecordEngineManager*> getAvailableRecordEngines();
+    /** Sets the engine ID for this record node */
+    void setEngine (String engineId);
 
-	void setEngine(int selectedEngineIndex);
-	void setRecordEvents(bool);
-	void setRecordSpikes(bool);
-	void setDataDirectory(File);
-	File getDataDirectory();
+    /** Turns event recording on or off*/
+    void setRecordEvents (bool);
 
-	ScopedPointer<RecordThread> recordThread;
-	ScopedPointer<RecordEngine> recordEngine;
-	std::vector<RecordEngineManager*> availableEngines;	
+    /** Turns spike recording on or off*/
+    void setRecordSpikes (bool);
 
-    ScopedPointer<Synchronizer> synchronizer;
+    /** Sets the parent directory for this Record Node (can be different from default directory) */
+    void setDataDirectory (File);
 
-	int64 samplesWritten;
-	String lastSettingsText;
+    /** Sets the root folder for this Record Node (can be different from default directory) */
+    void setDefaultRecordingDirectory (File);
 
-	int numSubprocessors;
+    /** Returns the parent directory for this Record Node (can be different from default directory) */
+    File getDataDirectory();
 
-	/** Get the last settings.xml in string form. Since the string will be large, returns a const ref.*/
-	const String &getLastSettingsXml() const;
+    /** Checks if the current recording directory has sufficient space to record */
+    void checkDiskSpace();
 
-	std::map<int, std::map<int, std::vector<bool>>> dataChannelStates;
-	std::map<int, int> dataChannelOrder;
+    /** Returns true if this Record Node is writing data*/
+    bool getRecordingStatus() const;
 
-	std::map<int, std::map<int, int>> eventMap;
-	std::map<int, std::map<int, int>> syncChannelMap;
-	std::map<int, std::map<int, int>> syncOrderMap;
+    /** Called by handleEvent() */
+    void writeSpike (const Spike* spike, const SpikeChannel* spikeElectrode);
 
-	std::map<int, std::map<int, float>> fifoUsage;
+    /** Called by the ControlPanel to determine the amount of space
+      left in the current dataDirectory.
+  */
+    float getFreeSpace() const;
 
-	Array<int> channelMap; //Map from record channel index to source channel index
-	Array<int> ftsChannelMap; // Map from recorded channel index to recorded source processor idx
-	std::vector<std::vector<int>> subProcessorMap;
-	std::vector<int> startRecChannels;
+    /** Called by CoreServices to determine the amount of space
+		in kilobytes in the current dataDirectory.
+	*/
+    float getFreeSpaceKilobytes() const;
 
-    bool isSyncReady;
+    /** Returns true if all streams within this Record Node are synchronized*/
+    bool isSynchronized();
 
-    //TODO: Need to validate these new methods
-    /** Deprecated*/
-	void addInputChannel(const GenericProcessor* sourceNode, int chan);
+    /** Returns the number of data streams with recorded continuous channels*/
+    int getTotalRecordedStreams();
 
-    /** Must be called by a spike recording source on the "enable" method
-    */
-    void registerSpikeSource(const GenericProcessor *processor);
-
-    /** Registers an electrode group for spike recording
-    Must be called by a spike recording source on the "enable" method
-    after the call to registerSpikeSource
-    */
-    int addSpikeElectrode(const SpikeChannel *elec);
-
-    /** Called by a spike recording source to write a spike to file
-    */
-    void writeSpike(const SpikeEvent *spike, const SpikeChannel *spikeElectrode);
-
-    bool getRecordThreadStatus() { return shouldRecord; };
+    /** Variables to track whether or not particular channels are recorded*/
+    bool recordEvents;
+    bool recordSpikes;
+    std::map<uint16, std::vector<bool>> recordContinuousChannels;
 
     bool newDirectoryNeeded;
 
-    /** Called by the ControlPanel to determine the amount of space
-        left in the current dataDirectory.
-    */
-    float getFreeSpace() const;
+    std::unique_ptr<RecordThread> recordThread;
+    std::unique_ptr<RecordEngine> recordEngine;
+    std::vector<RecordEngineManager*> availableEngines;
 
-	void registerProcessor(const GenericProcessor* sourceNode);
+    int64 samplesWritten;
+    String lastSettingsText;
 
-    /** Adds a Record Engine to use
-    */
-    void registerRecordEngine(RecordEngine *engine);
+    Array<uint16> activeStreamIds;
 
-    /** Clears the list of active Record Engines
-    */
-    void clearRecordEngines();
+    std::map<uint16, float> fifoUsage;
 
-	bool recordEvents;
-	bool recordSpikes;
+    ScopedPointer<EventMonitor> eventMonitor;
 
-	ScopedPointer<EventMonitor> eventMonitor;
+    std::unique_ptr<DiskSpaceChecker> diskSpaceChecker;
+
+    Array<int> channelMap; //Map from record channel index to source channel index
+    Array<int> localChannelMap; // Map from record channel index to recorded index within stream
+    Array<int> timestampChannelMap; // Map from recorded channel index to recorded source processor idx
+
+    bool isSyncReady;
+
+    OwnedArray<RecordEngine> previousEngines;
+
+    const int getEventChannelIndex (EventChannel*);
+    const int getSpikeChannelIndex (SpikeChannel*);
+
+    /** Save parameters*/
+    void saveCustomParametersToXml (XmlElement* xml);
+
+    /** Load parameters*/
+    void loadCustomParametersFromXml (XmlElement* xml);
+
+    DiskSpaceChecker* getDiskSpaceChecker() { return diskSpaceChecker.get(); }
+
+    /** Used to update sync monitors */
+    void timerCallback() override;
+
+    /** Actual sync monitor update -- can be called independently of timer*/
+    void updateSyncMonitors();
+
+    /** Static flag to ensure override timestamps warning 
+     * for hardware-synced streams is shown only once per run */
+    static bool overrideTimestampWarningShown;
 
 private:
+    /** Handles other types of events (text, sync texts, etc.) */
+    void handleEvent (const EventChannel* channel, const EventPacket& eventPacket);
 
-	bool isConnectedToMessageCenter;
-	Array<int64> msgCenterMessages;
+    /** Forwards TTL events to the EventQueue */
+    void handleTTLEvent (TTLEventPtr event) override;
 
-	bool useSynchronizer; 
+    /** Writes incoming spikes to disk */
+    void handleSpike (SpikePtr spike) override;
 
-	bool receivedSoftwareTime;
-
-	int lastDataChannelArraySize;
-
-    bool isProcessing;
-	bool isRecording;
-	bool hasRecorded;
-	bool settingsNeeded;
-    bool shouldRecord;
-
-	File dataDirectory;
-	File rootFolder;
-
-	int experimentNumber;
-	int recordingNumber;
-
-	int64 timestamp;
-	int numSamples;
-	int numChannels;
-
-	ScopedPointer<DataQueue> dataQueue;
-	ScopedPointer<EventMsgQueue> eventQueue;
-    ScopedPointer<SpikeMsgQueue> spikeQueue;
-
-    int spikeElectrodeIndex;
-
-    Array<bool> validBlocks;
-	std::atomic<bool> setFirstBlock;
-
-	//Profiling data structures
-	float scaleFactor;
-	HeapBlock<float> scaledBuffer;  
-	HeapBlock<int16> intBuffer;
-
-	/** Cycle through the event buffer, looking for data to save */
-	void handleEvent(const EventChannel* eventInfo, const MidiMessage& event, int samplePosition) override;
-	void handleSpike(const SpikeChannel* spikeInfo, const MidiMessage& event, int samplePosition) override;
-
-	virtual void handleTimestampSyncTexts(const MidiMessage& event);
+    /** Handles incoming timestamp sync messages */
+    virtual void handleTimestampSyncTexts (const EventPacket& packet);
 
     /**RecordEngines loaded**/
     OwnedArray<RecordEngine> engineArray;
 
+    bool isProcessing;
+    bool isRecording;
+    bool hasRecorded;
+    bool settingsNeeded;
+    bool shouldRecord;
 
+    File defaultRecordDirectory; // Default directory for saving data (set by the ControlPanel)
+    File dataDirectory;
+    File rootFolder;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RecordNode);
+    int engineIndex;
 
+    int experimentNumber;
+    int recordingNumber;
+
+    OwnedArray<DataQueue> dataQueues;  // One DataQueue per stream for race-condition-free reading
+    OwnedArray<Array<int>> streamSourceChannels;  // Pre-computed source channel indices per stream
+    std::unique_ptr<EventMsgQueue> eventQueue;
+    std::unique_ptr<SpikeMsgQueue> spikeQueue;
+
+    int spikeElectrodeIndex;
+
+    Array<bool> validBlocks;
+    std::atomic<bool> setFirstBlock;
+
+    //Profiling data structures
+    float scaleFactor;
+    HeapBlock<float> scaledBuffer;
+    HeapBlock<int16> intBuffer;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RecordNode);
 };
 
 #endif

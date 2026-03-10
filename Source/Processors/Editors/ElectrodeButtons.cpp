@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2013 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -22,87 +22,84 @@
 */
 
 #include "ElectrodeButtons.h"
+#include "../../UI/LookAndFeel/CustomLookAndFeel.h"
 
-ElectrodeButton::ElectrodeButton(int chan_) : Button("Electrode"), chan(chan_)
+ElectrodeButton::ElectrodeButton (int chan_, Colour defaultColour_) : Button ("Electrode"),
+                                                                      chan (chan_),
+                                                                      defaultColour (defaultColour_)
+
 {
-	setClickingTogglesState(true);
-	//setRadioGroupId(299);
-	setToggleState(true, dontSendNotification);
-	setButtonText(String(chan_));
+    setClickingTogglesState (true);
+    setToggleState (true, dontSendNotification);
+    setButtonText (String (chan_));
 }
+
 ElectrodeButton::~ElectrodeButton() {}
 
 int ElectrodeButton::getChannelNum()
 {
-	return chan;
+    return chan;
 }
 
-void ElectrodeButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void ElectrodeButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
-    if (getToggleState() == true)
-        g.setColour(Colours::orange);
-    else
-        g.setColour(Colours::darkgrey);
+    Colour bgColour = findColour (ThemeColours::widgetBackground);
 
-    if (isMouseOver)
-        g.setColour(Colours::white);
+    if (getToggleState())
+        bgColour = findColour (ThemeColours::highlightedFill);
 
-    if (!isEnabled())
-        g.setColour(Colours::black);
+    auto baseColour = bgColour.withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f);
 
-    g.fillRect(0,0,getWidth(),getHeight());
+    if (isButtonDown || isMouseOver)
+        baseColour = baseColour.contrasting (isButtonDown ? 0.2f : 0.1f);
 
-    // g.setFont(buttonFont);
-    g.setColour(Colours::black);
+    g.setColour (baseColour);
+    g.fillRect (0, 0, getWidth(), getHeight());
 
-    g.drawRect(0,0,getWidth(),getHeight(),1.0);
+    g.setColour (findColour (ThemeColours::outline).withAlpha (isEnabled() ? 1.0f : 0.5f));
+    g.drawRect (0, 0, getWidth(), getHeight(), 1.0);
 
-    if (!isEnabled())
-    {
-        g.setColour(Colours::grey);
-    }
+    g.setColour (baseColour.contrasting().withAlpha (isEnabled() ? 1.0f : 0.5f));
 
     if (chan < 100)
-        g.setFont(10.f);
+        g.setFont (10.f);
     else
-        g.setFont(8.f);
+        g.setFont (8.f);
 
     if (chan >= 0)
-        g.drawText(getButtonText(),0,0,getWidth(),getHeight(),Justification::centred,true);
+        g.drawText (getButtonText(),
+                    0,
+                    0,
+                    getWidth(),
+                    getHeight(),
+                    Justification::centred,
+                    true);
 }
 
-void ElectrodeButton::setChannelNum(int i)
-{
-    setChannelNum(i,true);
-}
-
-void ElectrodeButton::setChannelNum(int i, bool changeButtonText)
+void ElectrodeButton::setChannelNum (int i)
 {
     chan = i;
 
-    if (changeButtonText)
-    {
-        setButtonText(String(chan));
-    }
+    setButtonText (String (chan));
 }
 
-ElectrodeEditorButton::ElectrodeEditorButton(const String& name_, Font font_) : Button("Electrode Editor"),
-name(name_), font(font_)
+ElectrodeEditorButton::ElectrodeEditorButton (const String& name_) : Button ("Electrode Editor"),
+                                                                     name (name_)
 {
-	if (name.equalsIgnoreCase("edit") || name.equalsIgnoreCase("monitor"))
-		setClickingTogglesState(true);
+    if (name.equalsIgnoreCase ("edit") || name.equalsIgnoreCase ("monitor"))
+        setClickingTogglesState (true);
 }
+
 ElectrodeEditorButton::~ElectrodeEditorButton() {}
 
-void ElectrodeEditorButton::paintButton(Graphics& g, bool isMouseOver, bool isButtonDown)
+void ElectrodeEditorButton::paintButton (Graphics& g, bool isMouseOver, bool isButtonDown)
 {
+    g.setFont (FontOptions ("Silkscreen", "Regular", 14));
+
     if (getToggleState() == true)
-        g.setColour(Colours::darkgrey);
+        g.setColour (Colours::darkgrey);
     else
-        g.setColour(Colours::lightgrey);
+        g.setColour (Colours::lightgrey);
 
-    g.setFont(font);
-
-    g.drawText(name,0,0,getWidth(),getHeight(),Justification::left,true);
+    g.drawText (name, 0, 0, getWidth(), getHeight(), Justification::left, true);
 }
-

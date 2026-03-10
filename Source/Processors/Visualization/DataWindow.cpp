@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2014 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -23,37 +23,46 @@
 
 #include "DataWindow.h"
 
-
-DataWindow::DataWindow(Button* cButton, String name)
-    : DocumentWindow(name,
-                     Colours::black,
-                     DocumentWindow::allButtons)
-    , controlButton(cButton)
+DataWindow::DataWindow (Button* cButton, String name)
+    : DocumentWindow (name,
+                      Colours::black,
+                      DocumentWindow::allButtons),
+      controlButton (cButton)
 
 {
-    centreWithSize(800,500);
-    setUsingNativeTitleBar(true);
-    setResizable(true,false);
+    centreWithSize (1020, 780);
+#ifdef JUCE_WINDOWS
+    setUsingNativeTitleBar (false);
+    File iconDir = File::getSpecialLocation (File::currentApplicationFile).getParentDirectory();
+    Image titleBarIcon = ImageCache::getFromFile (iconDir.getChildFile ("icon-small.png"));
+    setIcon (titleBarIcon);
+#else
+    setUsingNativeTitleBar (true); // Use native title bar on Mac and Linux
+#endif
+    setResizable (true, false);
 }
 
 DataWindow::~DataWindow()
 {
-
 }
 
 void DataWindow::closeButtonPressed()
 {
-    setContentNonOwned(0,false);
-    setVisible(false);
-    controlButton->setToggleState(false,dontSendNotification);
+    setContentNonOwned (0, false);
+    setVisible (false);
+
+    if (controlButton != nullptr)
+        controlButton->setToggleState (false, dontSendNotification);
+
     // with the BailOutChecker, it is safe to "delete" a DataWindow instance
     // from this callback/listener. This would (typically) not be done, because instances
     // of DataWindow are (typically) "owned" by Editors, and will be deleted
     // when the Editor dies.
     //
     Component::BailOutChecker checker (this);
-    if (! checker.shouldBailOut()){
-        closeWindowListeners.callChecked (checker, &DataWindow::Listener::windowClosed);
+    if (! checker.shouldBailOut())
+    {
+        closeWindowListeners.callChecked (checker, &DataWindow::Listener::windowClosed, getName());
     }
 }
 

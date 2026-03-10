@@ -2,7 +2,7 @@
     ------------------------------------------------------------------
 
     This file is part of the Open Ephys GUI
-    Copyright (C) 2016 Open Ephys
+    Copyright (C) 2024 Open Ephys
 
     ------------------------------------------------------------------
 
@@ -24,8 +24,8 @@
 #ifndef BUTTONGROUPMANAGER_H_INCLUDED
 #define BUTTONGROUPMANAGER_H_INCLUDED
 
-#include <JuceHeader.h>
 #include "../../Processors/PluginManager/OpenEphysPlugin.h"
+#include <JuceHeader.h>
 
 /**
 
@@ -34,31 +34,18 @@
 
     @see LinearButtonGroupManager
 */
-class PLUGIN_API ButtonGroupManager : public Component
-                                    , public Button::Listener
+class PLUGIN_API ButtonGroupManager : public Component, public Button::Listener
 {
 public:
+    /** Constructor */
     ButtonGroupManager();
+
+    /** Destructor */
     virtual ~ButtonGroupManager();
-
-    //==============================================================================
-    /** A set of colour IDs to use to change the colour of various aspects of the button.
-
-        These constants can be used either via the Component::setColour(), or LookAndFeel::setColour()
-        methods.
-
-        @see Component::setColour, Component::findColour, LookAndFeel::setColour, LookAndFeel::findColour
-    */
-    enum ColourIds
-    {
-        backgroundColourId              = 0x1000100,  /**< The colour used to fill the buttons' manager background. */
-        outlineColourId                 = 0x1000101,  /**< The colour used for the outline of button manager. */
-    };
 
     // Component methods
     // ===========================================================
-    void paint (Graphics& g)    override;
-    void colourChanged()        override;
+    void colourChanged() override;
 
     /** All component, that inherit ButtonGroupManager should override the resized() method
         in order to control buttons positioning inside it */
@@ -82,7 +69,7 @@ public:
 
         This class controls ownership of buttons.
 
-        Can be overriden by other buttons to change behaviour of the way, how buttons are added,
+        Can be overridden by other buttons to change behaviour of the way, how buttons are added,
         e.g. use decorators for some buttons, etc.
     */
     virtual void addButton (Button* newButton, bool useDefaultLookAndFeel = true);
@@ -105,7 +92,6 @@ public:
     /** Sets the listener that will receive events from buttons */
     void setButtonListener (Button::Listener* newButtonListener);
 
-
 protected:
     /** Displays if radiobutton mode is used for each button */
     bool m_isRadioButtonMode;
@@ -115,7 +101,7 @@ protected:
     /** Pointer to the LookAndFeel which will be used for each button */
     LookAndFeel* m_buttonsLookAndFeel;
 
-    /** Viewport whick will show appropriate buttons */
+    /** Viewport which will show appropriate buttons */
     Viewport m_buttonsViewport;
 
     /** We will instead all of our buttons to this component instead of current object
@@ -130,6 +116,4 @@ protected:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ButtonGroupManager)
 };
 
-
-
-#endif  // BUTTONGROUPMANAGER_H_INCLUDED
+#endif // BUTTONGROUPMANAGER_H_INCLUDED

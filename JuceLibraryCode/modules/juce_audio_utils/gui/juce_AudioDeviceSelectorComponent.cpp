@@ -1,48 +1,54 @@
 /*
   ==============================================================================
 
-   This file is part of the JUCE library.
-   Copyright (c) 2015 - ROLI Ltd.
+   This file is part of the JUCE framework.
+   Copyright (c) Raw Material Software Limited
 
-   Permission is granted to use this software under the terms of either:
-   a) the GPL v2 (or any later version)
-   b) the Affero GPL v3
+   JUCE is an open source framework subject to commercial or open source
+   licensing.
 
-   Details of these licenses can be found at: www.gnu.org/licenses
+   By downloading, installing, or using the JUCE framework, or combining the
+   JUCE framework with any other source code, object code, content or any other
+   copyrightable work, you agree to the terms of the JUCE End User Licence
+   Agreement, and all incorporated terms including the JUCE Privacy Policy and
+   the JUCE Website Terms of Service, as applicable, which will bind you. If you
+   do not agree to the terms of these agreements, we will not license the JUCE
+   framework to you, and you must discontinue the installation or download
+   process and cease use of the JUCE framework.
 
-   JUCE is distributed in the hope that it will be useful, but WITHOUT ANY
-   WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
-   A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+   JUCE End User Licence Agreement: https://juce.com/legal/juce-8-licence/
+   JUCE Privacy Policy: https://juce.com/juce-privacy-policy
+   JUCE Website Terms of Service: https://juce.com/juce-website-terms-of-service/
 
-   ------------------------------------------------------------------------------
+   Or:
 
-   To release a closed-source product which uses JUCE, commercial licenses are
-   available: visit www.juce.com for more information.
+   You may also use this code under the terms of the AGPLv3:
+   https://www.gnu.org/licenses/agpl-3.0.en.html
+
+   THE JUCE FRAMEWORK IS PROVIDED "AS IS" WITHOUT ANY WARRANTY, AND ALL
+   WARRANTIES, WHETHER EXPRESSED OR IMPLIED, INCLUDING WARRANTY OF
+   MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE, ARE DISCLAIMED.
 
   ==============================================================================
 */
 
-class SimpleDeviceManagerInputLevelMeter  : public Component,
-                                            public Timer
+namespace juce
 {
-public:
-    SimpleDeviceManagerInputLevelMeter (AudioDeviceManager& m)
-        : manager (m), level (0)
-    {
-        startTimer (50);
-        manager.enableInputLevelMeasurement (true);
-    }
 
-    ~SimpleDeviceManagerInputLevelMeter()
+struct SimpleDeviceManagerInputLevelMeter final : public Component,
+                                                  public Timer
+{
+    SimpleDeviceManagerInputLevelMeter (AudioDeviceManager& m)  : manager (m)
     {
-        manager.enableInputLevelMeasurement (false);
+        startTimerHz (20);
+        inputLevelGetter = manager.getInputLevelGetter();
     }
 
     void timerCallback() override
     {
         if (isShowing())
         {
-            const float newLevel = (float) manager.getCurrentInputLevel();
+            auto newLevel = (float) inputLevelGetter->getCurrentLevel();
 
             if (std::abs (level - newLevel) > 0.005f)
             {
@@ -58,25 +64,43 @@ public:
 
     void paint (Graphics& g) override
     {
+        // (add a bit of a skew to make the level more obvious)
         getLookAndFeel().drawLevelMeter (g, getWidth(), getHeight(),
-                                         (float) exp (log (level) / 3.0)); // (add a bit of a skew to make the level more obvious)
+                                         (float) std::exp (std::log (level) / 3.0));
     }
 
-private:
     AudioDeviceManager& manager;
-    float level;
+    AudioDeviceManager::LevelMeter::Ptr inputLevelGetter;
+    float level = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SimpleDeviceManagerInputLevelMeter)
 };
 
+static void drawTextLayout (Graphics& g, Component& owner, StringRef text, const Rectangle<int>& textBounds, bool enabled)
+{
+    const auto textColour = owner.findColour (ListBox::textColourId, true).withMultipliedAlpha (enabled ? 1.0f : 0.6f);
+
+    AttributedString attributedString { text };
+    attributedString.setColour (textColour);
+    attributedString.setFont (owner.withDefaultMetrics (FontOptions { (float) textBounds.getHeight() * 0.6f }));
+    attributedString.setJustification (Justification::centredLeft);
+    attributedString.setWordWrap (AttributedString::WordWrap::none);
+
+    TextLayout textLayout;
+    textLayout.createLayout (attributedString,
+                             (float) textBounds.getWidth(),
+                             (float) textBounds.getHeight());
+    textLayout.draw (g, textBounds.toFloat());
+}
+
 
 //==============================================================================
-class AudioDeviceSelectorComponent::MidiInputSelectorComponentListBox  : public ListBox,
-                                                                         private ListBoxModel
+class AudioDeviceSelectorComponent::MidiInputSelectorComponentListBox final : public ListBox,
+                                                                              private ListBoxModel
 {
 public:
     MidiInputSelectorComponentListBox (AudioDeviceManager& dm, const String& noItems)
-        : ListBox (String::empty, nullptr),
+        : ListBox ({}, nullptr),
           deviceManager (dm),
           noItemsMessage (noItems)
     {
@@ -87,7 +111,7 @@ public:
 
     void updateDevices()
     {
-        items = MidiInput::getDevices();
+        items = MidiInput::getAvailableDevices();
     }
 
     int getNumRows() override
@@ -103,18 +127,16 @@ public:
                 g.fillAll (findColour (TextEditor::highlightColourId)
                                .withMultipliedAlpha (0.3f));
 
-            const String item (items [row]);
-            bool enabled = deviceManager.isMidiInputEnabled (item);
+            auto item = items[row];
+            bool enabled = deviceManager.isMidiInputDeviceEnabled (item.identifier);
 
-            const int x = getTickX();
-            const float tickW = height * 0.75f;
+            auto x = getTickX();
+            auto tickW = (float) height * 0.75f;
 
-            getLookAndFeel().drawTickBox (g, *this, x - tickW, (height - tickW) / 2, tickW, tickW,
+            getLookAndFeel().drawTickBox (g, *this, (float) x - tickW, ((float) height - tickW) * 0.5f, tickW, tickW,
                                           enabled, true, true, false);
 
-            g.setFont (height * 0.6f);
-            g.setColour (findColour (ListBox::textColourId, true).withMultipliedAlpha (enabled ? 1.0f : 0.6f));
-            g.drawText (item, x, 0, width - x - 2, height, Justification::centredLeft, true);
+            drawTextLayout (g, *this, item.name, { x + 5, 0, width - x - 5, height }, enabled);
         }
     }
 
@@ -140,19 +162,19 @@ public:
     {
         ListBox::paint (g);
 
-        if (items.size() == 0)
+        if (items.isEmpty())
         {
             g.setColour (Colours::grey);
-            g.setFont (13.0f);
+            g.setFont (0.5f * (float) getRowHeight());
             g.drawText (noItemsMessage,
                         0, 0, getWidth(), getHeight() / 2,
                         Justification::centred, true);
         }
     }
 
-    int getBestHeight (const int preferredHeight)
+    int getBestHeight (int preferredHeight)
     {
-        const int extra = getOutlineThickness() * 2;
+        auto extra = getOutlineThickness() * 2;
 
         return jmax (getRowHeight() * 2 + extra,
                      jmin (getRowHeight() * getNumRows() + extra,
@@ -163,20 +185,20 @@ private:
     //==============================================================================
     AudioDeviceManager& deviceManager;
     const String noItemsMessage;
-    StringArray items;
+    Array<MidiDeviceInfo> items;
 
     void flipEnablement (const int row)
     {
         if (isPositiveAndBelow (row, items.size()))
         {
-            const String item (items [row]);
-            deviceManager.setMidiInputEnabled (item, ! deviceManager.isMidiInputEnabled (item));
+            auto identifier = items[row].identifier;
+            deviceManager.setMidiInputDeviceEnabled (identifier, ! deviceManager.isMidiInputDeviceEnabled (identifier));
         }
     }
 
     int getTickX() const
     {
-        return getRowHeight() + 5;
+        return getRowHeight();
     }
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiInputSelectorComponentListBox)
@@ -192,178 +214,237 @@ struct AudioDeviceSetupDetails
     bool useStereoPairs;
 };
 
-static String getNoDeviceString()   { return "<< " + TRANS("none") + " >>"; }
+static String getNoDeviceString()   { return "<< " + TRANS ("none") + " >>"; }
+
+//==============================================================================
+class AudioDeviceSelectorComponent::MidiOutputSelector final : public Component,
+                                                               private ChangeListener
+{
+public:
+    explicit MidiOutputSelector (AudioDeviceManager& dm)
+        : deviceManager (dm)
+    {
+        deviceManager.addChangeListener (this);
+        selector.onChange = [&]
+        {
+            const auto selectedId = selector.getSelectedId();
+            jassert (selectedId != 0);
+
+            const auto deviceId = selectedId == -1
+                                ? String{}
+                                : MidiOutput::getAvailableDevices()[selectedId - 1].identifier;
+            deviceManager.setDefaultMidiOutputDevice (deviceId);
+        };
+
+        updateListOfDevices();
+        addAndMakeVisible (selector);
+    }
+
+    ~MidiOutputSelector() final
+    {
+        deviceManager.removeChangeListener (this);
+    }
+
+    void resized() final { selector.setBounds (getLocalBounds()); }
+
+private:
+    void updateListOfDevices()
+    {
+        selector.clear();
+
+        const auto midiOutputs = MidiOutput::getAvailableDevices();
+
+        selector.addItem (getNoDeviceString(), -1);
+        selector.setSelectedId (-1, dontSendNotification);
+        selector.addSeparator();
+
+        for (auto [id, midiOutput] : enumerate (midiOutputs, 1))
+        {
+            selector.addItem (midiOutput.name, id);
+
+            if (midiOutput.identifier == deviceManager.getDefaultMidiOutputIdentifier())
+                selector.setSelectedId (id, dontSendNotification);
+        }
+    }
+
+    void changeListenerCallback (ChangeBroadcaster*) final { updateListOfDevices(); }
+
+    ComboBox selector;
+    AudioDeviceManager& deviceManager;
+};
 
 //==============================================================================
 class AudioDeviceSettingsPanel : public Component,
-                                 private ChangeListener,
-                                 private ComboBoxListener,  // (can't use ComboBox::Listener due to idiotic VC2005 bug)
-                                 private ButtonListener
+                                 private ChangeListener
 {
 public:
     AudioDeviceSettingsPanel (AudioIODeviceType& t, AudioDeviceSetupDetails& setupDetails,
-                              const bool hideAdvancedOptionsWithButton)
-        : type (t), setup (setupDetails)
+                              const bool hideAdvancedOptionsWithButton,
+                              AudioDeviceSelectorComponent& p)
+        : type (t), setup (setupDetails), parent (p)
     {
         if (hideAdvancedOptionsWithButton)
         {
-            addAndMakeVisible (showAdvancedSettingsButton = new TextButton (TRANS("Show advanced settings...")));
-            showAdvancedSettingsButton->addListener (this);
+            showAdvancedSettingsButton = std::make_unique <TextButton> (TRANS ("Show advanced settings..."));
+            addAndMakeVisible (showAdvancedSettingsButton.get());
+            showAdvancedSettingsButton->setClickingTogglesState (true);
+            showAdvancedSettingsButton->onClick = [this] { toggleAdvancedSettings(); };
         }
 
         type.scanForDevices();
 
         setup.manager->addChangeListener (this);
+
+        updateAllControls();
     }
 
-    ~AudioDeviceSettingsPanel()
+    ~AudioDeviceSettingsPanel() override
     {
         setup.manager->removeChangeListener (this);
     }
 
     void resized() override
     {
-        if (AudioDeviceSelectorComponent* parent = findParentComponentOfClass<AudioDeviceSelectorComponent>())
+        Rectangle<int> r (proportionOfWidth (0.35f), 0, proportionOfWidth (0.6f), 3000);
+
+        const int maxListBoxHeight = 100;
+        const int h = parent.getItemHeight();
+        const int space = h / 4;
+
+        if (outputDeviceDropDown != nullptr)
         {
-            Rectangle<int> r (proportionOfWidth (0.35f), 0, proportionOfWidth (0.6f), 3000);
+            auto row = r.removeFromTop (h);
 
-            const int maxListBoxHeight = 100;
-            const int h = parent->getItemHeight();
-            const int space = h / 4;
-
-            if (outputDeviceDropDown != nullptr)
+            if (testButton != nullptr)
             {
-                Rectangle<int> row (r.removeFromTop (h));
-
-                if (testButton != nullptr)
-                {
-                    testButton->changeWidthToFitText (h);
-                    testButton->setBounds (row.removeFromRight (testButton->getWidth()));
-                    row.removeFromRight (space);
-                }
-
-                outputDeviceDropDown->setBounds (row);
-                r.removeFromTop (space);
-            }
-
-            if (inputDeviceDropDown != nullptr)
-            {
-                Rectangle<int> row (r.removeFromTop (h));
-
-                inputLevelMeter->setBounds (row.removeFromRight (testButton != nullptr ? testButton->getWidth() : row.getWidth() / 6));
+                testButton->changeWidthToFitText (h);
+                testButton->setBounds (row.removeFromRight (testButton->getWidth()));
                 row.removeFromRight (space);
-                inputDeviceDropDown->setBounds (row);
-                r.removeFromTop (space);
             }
 
-            if (outputChanList != nullptr)
+            outputDeviceDropDown->setBounds (row);
+            r.removeFromTop (space);
+        }
+
+        if (inputDeviceDropDown != nullptr)
+        {
+            auto row = r.removeFromTop (h);
+
+            inputLevelMeter->setBounds (row.removeFromRight (testButton != nullptr ? testButton->getWidth() : row.getWidth() / 6));
+            row.removeFromRight (space);
+            inputDeviceDropDown->setBounds (row);
+            r.removeFromTop (space);
+        }
+
+        if (outputChanList != nullptr)
+        {
+            outputChanList->setRowHeight (jmin (22, h));
+            outputChanList->setBounds (r.removeFromTop (outputChanList->getBestHeight (maxListBoxHeight)));
+            outputChanLabel->setBounds (0, outputChanList->getBounds().getCentreY() - h / 2, r.getX(), h);
+            r.removeFromTop (space);
+        }
+
+        if (inputChanList != nullptr)
+        {
+            inputChanList->setRowHeight (jmin (22, h));
+            inputChanList->setBounds (r.removeFromTop (inputChanList->getBestHeight (maxListBoxHeight)));
+            inputChanLabel->setBounds (0, inputChanList->getBounds().getCentreY() - h / 2, r.getX(), h);
+            r.removeFromTop (space);
+        }
+
+        r.removeFromTop (space * 2);
+
+        if (showAdvancedSettingsButton != nullptr
+            && sampleRateDropDown != nullptr && bufferSizeDropDown != nullptr)
+        {
+            showAdvancedSettingsButton->setBounds (r.removeFromTop (h));
+            r.removeFromTop (space);
+            showAdvancedSettingsButton->changeWidthToFitText();
+        }
+
+        auto advancedSettingsVisible = showAdvancedSettingsButton == nullptr
+                                          || showAdvancedSettingsButton->getToggleState();
+
+        if (sampleRateDropDown != nullptr)
+        {
+            sampleRateDropDown->setVisible (advancedSettingsVisible);
+
+            if (advancedSettingsVisible)
             {
-                outputChanList->setBounds (r.removeFromTop (outputChanList->getBestHeight (maxListBoxHeight)));
-                outputChanLabel->setBounds (0, outputChanList->getBounds().getCentreY() - h / 2, r.getX(), h);
-                r.removeFromTop (space);
-            }
-
-            if (inputChanList != nullptr)
-            {
-                inputChanList->setBounds (r.removeFromTop (inputChanList->getBestHeight (maxListBoxHeight)));
-                inputChanLabel->setBounds (0, inputChanList->getBounds().getCentreY() - h / 2, r.getX(), h);
-                r.removeFromTop (space);
-            }
-
-            r.removeFromTop (space * 2);
-
-            if (showAdvancedSettingsButton != nullptr)
-            {
-                showAdvancedSettingsButton->setBounds (r.withHeight (h));
-                showAdvancedSettingsButton->changeWidthToFitText();
-            }
-
-            const bool advancedSettingsVisible = showAdvancedSettingsButton == nullptr
-                                                    || ! showAdvancedSettingsButton->isVisible();
-
-            if (sampleRateDropDown != nullptr)
-            {
-                sampleRateDropDown->setVisible (advancedSettingsVisible);
                 sampleRateDropDown->setBounds (r.removeFromTop (h));
                 r.removeFromTop (space);
             }
+        }
 
-            if (bufferSizeDropDown != nullptr)
+        if (bufferSizeDropDown != nullptr)
+        {
+            bufferSizeDropDown->setVisible (advancedSettingsVisible);
+
+            if (advancedSettingsVisible)
             {
-                bufferSizeDropDown->setVisible (advancedSettingsVisible);
                 bufferSizeDropDown->setBounds (r.removeFromTop (h));
                 r.removeFromTop (space);
             }
+        }
 
-            r.removeFromTop (space);
+        r.removeFromTop (space);
 
-            if (showUIButton != nullptr || resetDeviceButton != nullptr)
+        if (showUIButton != nullptr || resetDeviceButton != nullptr)
+        {
+            auto buttons = r.removeFromTop (h);
+
+            if (showUIButton != nullptr)
             {
-                Rectangle<int> buttons (r.removeFromTop (h));
-
-                if (showUIButton != nullptr)
-                {
-                    showUIButton->setVisible (advancedSettingsVisible);
-                    showUIButton->changeWidthToFitText (h);
-                    showUIButton->setBounds (buttons.removeFromLeft (showUIButton->getWidth()));
-                    buttons.removeFromLeft (space);
-                }
-
-                if (resetDeviceButton != nullptr)
-                {
-                    resetDeviceButton->setVisible (advancedSettingsVisible);
-                    resetDeviceButton->changeWidthToFitText (h);
-                    resetDeviceButton->setBounds (buttons.removeFromLeft (resetDeviceButton->getWidth()));
-                }
-
-                r.removeFromTop (space);
+                showUIButton->setVisible (advancedSettingsVisible);
+                showUIButton->changeWidthToFitText (h);
+                showUIButton->setBounds (buttons.removeFromLeft (showUIButton->getWidth()));
+                buttons.removeFromLeft (space);
             }
 
-            setSize (getWidth(), r.getY());
+            if (resetDeviceButton != nullptr)
+            {
+                resetDeviceButton->setVisible (advancedSettingsVisible);
+                resetDeviceButton->changeWidthToFitText (h);
+                resetDeviceButton->setBounds (buttons.removeFromLeft (resetDeviceButton->getWidth()));
+            }
+
+            r.removeFromTop (space);
         }
-        else
-        {
-            jassertfalse;
-        }
+
+        setSize (getWidth(), r.getY());
     }
 
-    void comboBoxChanged (ComboBox* comboBoxThatHasChanged) override
+    void updateConfig (bool updateOutputDevice, bool updateInputDevice, bool updateSampleRate, bool updateBufferSize)
     {
-        if (comboBoxThatHasChanged == nullptr)
-            return;
-
-        AudioDeviceManager::AudioDeviceSetup config;
-        setup.manager->getAudioDeviceSetup (config);
+        auto config = setup.manager->getAudioDeviceSetup();
         String error;
 
-        if (comboBoxThatHasChanged == outputDeviceDropDown
-              || comboBoxThatHasChanged == inputDeviceDropDown)
+        if (updateOutputDevice || updateInputDevice)
         {
             if (outputDeviceDropDown != nullptr)
-                config.outputDeviceName = outputDeviceDropDown->getSelectedId() < 0 ? String::empty
+                config.outputDeviceName = outputDeviceDropDown->getSelectedId() < 0 ? String()
                                                                                     : outputDeviceDropDown->getText();
 
             if (inputDeviceDropDown != nullptr)
-                config.inputDeviceName = inputDeviceDropDown->getSelectedId() < 0 ? String::empty
+                config.inputDeviceName = inputDeviceDropDown->getSelectedId() < 0 ? String()
                                                                                   : inputDeviceDropDown->getText();
 
             if (! type.hasSeparateInputsAndOutputs())
                 config.inputDeviceName = config.outputDeviceName;
 
-            if (comboBoxThatHasChanged == inputDeviceDropDown)
+            if (updateInputDevice)
                 config.useDefaultInputChannels = true;
             else
                 config.useDefaultOutputChannels = true;
 
             error = setup.manager->setAudioDeviceSetup (config, true);
 
-            showCorrectDeviceName (inputDeviceDropDown, true);
-            showCorrectDeviceName (outputDeviceDropDown, false);
-
+            updateSelectedInput();
+            updateSelectedOutput();
             updateControlPanelButton();
             resized();
         }
-        else if (comboBoxThatHasChanged == sampleRateDropDown)
+        else if (updateSampleRate)
         {
             if (sampleRateDropDown->getSelectedId() > 0)
             {
@@ -371,7 +452,7 @@ public:
                 error = setup.manager->setAudioDeviceSetup (config, true);
             }
         }
-        else if (comboBoxThatHasChanged == bufferSizeDropDown)
+        else if (updateBufferSize)
         {
             if (bufferSizeDropDown->getSelectedId() > 0)
             {
@@ -381,16 +462,18 @@ public:
         }
 
         if (error.isNotEmpty())
-            AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
-                                              TRANS("Error when trying to open audio device!"),
-                                              error);
+            messageBox = AlertWindow::showScopedAsync (MessageBoxOptions().withIconType (MessageBoxIconType::WarningIcon)
+                                                                          .withTitle (TRANS ("Error when trying to open audio device!"))
+                                                                          .withMessage (error)
+                                                                          .withButton (TRANS ("OK")),
+                                                       nullptr);
     }
 
     bool showDeviceControlPanel()
     {
-        if (AudioIODevice* const device = setup.manager->getCurrentAudioDevice())
+        if (auto* device = setup.manager->getCurrentAudioDevice())
         {
-            Component modalWindow (String::empty);
+            Component modalWindow;
             modalWindow.setOpaque (true);
             modalWindow.addToDesktop (0);
             modalWindow.enterModalState();
@@ -401,30 +484,26 @@ public:
         return false;
     }
 
-    void buttonClicked (Button* button) override
+    void toggleAdvancedSettings()
     {
-        if (button == showAdvancedSettingsButton)
+        showAdvancedSettingsButton->setButtonText ((showAdvancedSettingsButton->getToggleState() ? "Hide " : "Show ")
+                                                   + String ("advanced settings..."));
+        resized();
+    }
+
+    void showDeviceUIPanel()
+    {
+        if (showDeviceControlPanel())
         {
-            showAdvancedSettingsButton->setVisible (false);
-            resized();
+            setup.manager->closeAudioDevice();
+            setup.manager->restartLastAudioDevice();
+            getTopLevelComponent()->toFront (true);
         }
-        else if (button == showUIButton)
-        {
-            if (showDeviceControlPanel())
-            {
-                setup.manager->closeAudioDevice();
-                setup.manager->restartLastAudioDevice();
-                getTopLevelComponent()->toFront (true);
-            }
-        }
-        else if (button == testButton && testButton != nullptr)
-        {
-            setup.manager->playTestSound();
-        }
-        else if (button == resetDeviceButton)
-        {
-            resetDevice();
-        }
+    }
+
+    void playTestSound()
+    {
+        setup.manager->playTestSound();
     }
 
     void updateAllControls()
@@ -435,27 +514,27 @@ public:
         updateControlPanelButton();
         updateResetButton();
 
-        if (AudioIODevice* const currentDevice = setup.manager->getCurrentAudioDevice())
+        if (auto* currentDevice = setup.manager->getCurrentAudioDevice())
         {
             if (setup.maxNumOutputChannels > 0
                  && setup.minNumOutputChannels < setup.manager->getCurrentAudioDevice()->getOutputChannelNames().size())
             {
                 if (outputChanList == nullptr)
                 {
-                    addAndMakeVisible (outputChanList
-                        = new ChannelSelectorListBox (setup, ChannelSelectorListBox::audioOutputType,
-                                                      TRANS ("(no audio output channels found)")));
-                    outputChanLabel = new Label (String::empty, TRANS("Active output channels:"));
+                    outputChanList = std::make_unique<ChannelSelectorListBox> (setup, ChannelSelectorListBox::audioOutputType,
+                                                                               TRANS ("(no audio output channels found)"));
+                    addAndMakeVisible (outputChanList.get());
+                    outputChanLabel = std::make_unique<Label> (String{}, TRANS ("Active output channels:"));
                     outputChanLabel->setJustificationType (Justification::centredRight);
-                    outputChanLabel->attachToComponent (outputChanList, true);
+                    outputChanLabel->attachToComponent (outputChanList.get(), true);
                 }
 
                 outputChanList->refresh();
             }
             else
             {
-                outputChanLabel = nullptr;
-                outputChanList = nullptr;
+                outputChanLabel.reset();
+                outputChanList.reset();
             }
 
             if (setup.maxNumInputChannels > 0
@@ -463,20 +542,20 @@ public:
             {
                 if (inputChanList == nullptr)
                 {
-                    addAndMakeVisible (inputChanList
-                        = new ChannelSelectorListBox (setup, ChannelSelectorListBox::audioInputType,
-                                                      TRANS("(no audio input channels found)")));
-                    inputChanLabel = new Label (String::empty, TRANS("Active input channels:"));
+                    inputChanList = std::make_unique<ChannelSelectorListBox> (setup, ChannelSelectorListBox::audioInputType,
+                                                                              TRANS ("(no audio input channels found)"));
+                    addAndMakeVisible (inputChanList.get());
+                    inputChanLabel = std::make_unique<Label> (String{}, TRANS ("Active input channels:"));
                     inputChanLabel->setJustificationType (Justification::centredRight);
-                    inputChanLabel->attachToComponent (inputChanList, true);
+                    inputChanLabel->attachToComponent (inputChanList.get(), true);
                 }
 
                 inputChanList->refresh();
             }
             else
             {
-                inputChanLabel = nullptr;
-                inputChanList = nullptr;
+                inputChanLabel.reset();
+                inputChanList.reset();
             }
 
             updateSampleRateComboBox (currentDevice);
@@ -486,10 +565,15 @@ public:
         {
             jassert (setup.manager->getCurrentAudioDevice() == nullptr); // not the correct device type!
 
-            sampleRateLabel = nullptr;
-            bufferSizeLabel = nullptr;
-            sampleRateDropDown = nullptr;
-            bufferSizeDropDown = nullptr;
+            inputChanLabel.reset();
+            outputChanLabel.reset();
+            sampleRateLabel.reset();
+            bufferSizeLabel.reset();
+
+            inputChanList.reset();
+            outputChanList.reset();
+            sampleRateDropDown.reset();
+            bufferSizeDropDown.reset();
 
             if (outputDeviceDropDown != nullptr)
                 outputDeviceDropDown->setSelectedId (-1, dontSendNotification);
@@ -517,26 +601,42 @@ public:
 private:
     AudioIODeviceType& type;
     const AudioDeviceSetupDetails setup;
+    AudioDeviceSelectorComponent& parent;
 
-    ScopedPointer<ComboBox> outputDeviceDropDown, inputDeviceDropDown, sampleRateDropDown, bufferSizeDropDown;
-    ScopedPointer<Label> outputDeviceLabel, inputDeviceLabel, sampleRateLabel, bufferSizeLabel, inputChanLabel, outputChanLabel;
-    ScopedPointer<TextButton> testButton;
-    ScopedPointer<Component> inputLevelMeter;
-    ScopedPointer<TextButton> showUIButton, showAdvancedSettingsButton, resetDeviceButton;
+    std::unique_ptr<ComboBox> outputDeviceDropDown, inputDeviceDropDown, sampleRateDropDown, bufferSizeDropDown;
+    std::unique_ptr<Label> outputDeviceLabel, inputDeviceLabel, sampleRateLabel, bufferSizeLabel, inputChanLabel, outputChanLabel;
+    std::unique_ptr<TextButton> testButton;
+    std::unique_ptr<Component> inputLevelMeter;
+    std::unique_ptr<TextButton> showUIButton, showAdvancedSettingsButton, resetDeviceButton;
 
-    void showCorrectDeviceName (ComboBox* const box, const bool isInput)
+    int findSelectedDeviceIndex (bool isInput) const
     {
-        if (box != nullptr)
-        {
-            AudioIODevice* const currentDevice = setup.manager->getCurrentAudioDevice();
+        const auto device = setup.manager->getAudioDeviceSetup();
+        const auto deviceName = isInput ? device.inputDeviceName : device.outputDeviceName;
+        return type.getDeviceNames (isInput).indexOf (deviceName);
+    }
 
-            const int index = type.getIndexOfDevice (currentDevice, isInput);
+    void updateSelectedInput()
+    {
+        showCorrectDeviceName (inputDeviceDropDown.get(), true);
+    }
 
-            box->setSelectedId (index + 1, dontSendNotification);
+    void updateSelectedOutput()
+    {
+        constexpr auto isInput = false;
+        showCorrectDeviceName (outputDeviceDropDown.get(), isInput);
 
-            if (testButton != nullptr && ! isInput)
-                testButton->setEnabled (index >= 0);
-        }
+        if (testButton != nullptr)
+            testButton->setEnabled (findSelectedDeviceIndex (isInput) >= 0);
+    }
+
+    void showCorrectDeviceName (ComboBox* box, bool isInput)
+    {
+        if (box == nullptr)
+            return;
+
+        const auto index = findSelectedDeviceIndex (isInput);
+        box->setSelectedId (index < 0 ? index : index + 1, dontSendNotification);
     }
 
     void addNamesToDeviceBox (ComboBox& combo, bool isInputs)
@@ -556,22 +656,23 @@ private:
     {
         int y = 0;
 
-        for (int i = getNumChildComponents(); --i >= 0;)
-            y = jmax (y, getChildComponent (i)->getBottom());
+        for (auto* c : getChildren())
+            y = jmax (y, c->getBottom());
 
         return y;
     }
 
     void updateControlPanelButton()
     {
-        AudioIODevice* const currentDevice = setup.manager->getCurrentAudioDevice();
-        showUIButton = nullptr;
+        auto* currentDevice = setup.manager->getCurrentAudioDevice();
+        showUIButton.reset();
 
         if (currentDevice != nullptr && currentDevice->hasControlPanel())
         {
-            addAndMakeVisible (showUIButton = new TextButton (TRANS ("Control panel"),
-                                                              TRANS ("Opens the device's own control panel")));
-            showUIButton->addListener (this);
+            showUIButton = std::make_unique<TextButton> (TRANS ("Control Panel"),
+                                                         TRANS ("Opens the device's own control panel"));
+            addAndMakeVisible (showUIButton.get());
+            showUIButton->onClick = [this] { showDeviceUIPanel(); };
         }
 
         resized();
@@ -579,16 +680,16 @@ private:
 
     void updateResetButton()
     {
-        if (AudioIODevice* const currentDevice = setup.manager->getCurrentAudioDevice())
+        if (auto* currentDevice = setup.manager->getCurrentAudioDevice())
         {
             if (currentDevice->hasControlPanel())
             {
                 if (resetDeviceButton == nullptr)
                 {
-                    addAndMakeVisible (resetDeviceButton = new TextButton (TRANS ("Reset device"),
-                        TRANS ("Resets the audio interface - sometimes needed after changing a device's properties in its custom control panel")));
-
-                    resetDeviceButton->addListener (this);
+                    resetDeviceButton = std::make_unique<TextButton> (TRANS ("Reset Device"),
+                                                                      TRANS ("Resets the audio interface - sometimes needed after changing a device's properties in its custom control panel"));
+                    addAndMakeVisible (resetDeviceButton.get());
+                    resetDeviceButton->onClick = [this] { resetDevice(); };
                     resized();
                 }
 
@@ -596,7 +697,7 @@ private:
             }
         }
 
-        resetDeviceButton = nullptr;
+        resetDeviceButton.reset();
     }
 
     void updateOutputsComboBox()
@@ -605,27 +706,27 @@ private:
         {
             if (outputDeviceDropDown == nullptr)
             {
-                outputDeviceDropDown = new ComboBox (String::empty);
-                outputDeviceDropDown->addListener (this);
-                addAndMakeVisible (outputDeviceDropDown);
+                outputDeviceDropDown = std::make_unique<ComboBox>();
+                outputDeviceDropDown->onChange = [this] { updateConfig (true, false, false, false); };
 
-                outputDeviceLabel = new Label (String::empty,
-                                               type.hasSeparateInputsAndOutputs() ? TRANS("Output:")
-                                                                                  : TRANS("Device:"));
-                outputDeviceLabel->attachToComponent (outputDeviceDropDown, true);
+                addAndMakeVisible (outputDeviceDropDown.get());
+
+                outputDeviceLabel = std::make_unique<Label> (String{}, type.hasSeparateInputsAndOutputs() ? TRANS ("Output:")
+                                                                                                          : TRANS ("Device:"));
+                outputDeviceLabel->attachToComponent (outputDeviceDropDown.get(), true);
 
                 if (setup.maxNumOutputChannels > 0)
                 {
-                    addAndMakeVisible (testButton = new TextButton (TRANS("Test"),
-                                                                    TRANS("Plays a test tone")));
-                    testButton->addListener (this);
+                    testButton = std::make_unique<TextButton> (TRANS ("Test"), TRANS ("Plays a test tone"));
+                    addAndMakeVisible (testButton.get());
+                    testButton->onClick = [this] { playTestSound(); };
                 }
             }
 
             addNamesToDeviceBox (*outputDeviceDropDown, false);
         }
 
-        showCorrectDeviceName (outputDeviceDropDown, false);
+        updateSelectedOutput();
     }
 
     void updateInputsComboBox()
@@ -634,85 +735,85 @@ private:
         {
             if (inputDeviceDropDown == nullptr)
             {
-                inputDeviceDropDown = new ComboBox (String::empty);
-                inputDeviceDropDown->addListener (this);
-                addAndMakeVisible (inputDeviceDropDown);
+                inputDeviceDropDown = std::make_unique<ComboBox>();
+                inputDeviceDropDown->onChange = [this] { updateConfig (false, true, false, false); };
+                addAndMakeVisible (inputDeviceDropDown.get());
 
-                inputDeviceLabel = new Label (String::empty, TRANS("Input:"));
-                inputDeviceLabel->attachToComponent (inputDeviceDropDown, true);
+                inputDeviceLabel = std::make_unique<Label> (String{}, TRANS ("Input:"));
+                inputDeviceLabel->attachToComponent (inputDeviceDropDown.get(), true);
 
-                addAndMakeVisible (inputLevelMeter
-                    = new SimpleDeviceManagerInputLevelMeter (*setup.manager));
+                inputLevelMeter = std::make_unique<SimpleDeviceManagerInputLevelMeter> (*setup.manager);
+                addAndMakeVisible (inputLevelMeter.get());
             }
 
             addNamesToDeviceBox (*inputDeviceDropDown, true);
         }
 
-        showCorrectDeviceName (inputDeviceDropDown, true);
+        updateSelectedInput();
     }
 
     void updateSampleRateComboBox (AudioIODevice* currentDevice)
     {
         if (sampleRateDropDown == nullptr)
         {
-            addAndMakeVisible (sampleRateDropDown = new ComboBox (String::empty));
+            sampleRateDropDown = std::make_unique<ComboBox>();
+            addAndMakeVisible (sampleRateDropDown.get());
 
-            sampleRateLabel = new Label (String::empty, TRANS("Sample rate:"));
-            sampleRateLabel->attachToComponent (sampleRateDropDown, true);
+            sampleRateLabel = std::make_unique<Label> (String{}, TRANS ("Sample rate:"));
+            sampleRateLabel->attachToComponent (sampleRateDropDown.get(), true);
         }
         else
         {
             sampleRateDropDown->clear();
-            sampleRateDropDown->removeListener (this);
+            sampleRateDropDown->onChange = nullptr;
         }
 
-        const Array<double> rates (currentDevice->getAvailableSampleRates());
+        const auto getFrequencyString = [] (int rate) { return String (rate) + " Hz"; };
 
-        for (int i = 0; i < rates.size(); ++i)
+        for (auto rate : currentDevice->getAvailableSampleRates())
         {
-            const int rate = roundToInt (rates[i]);
-            sampleRateDropDown->addItem (String (rate) + " Hz", rate);
+            const auto intRate = roundToInt (rate);
+            sampleRateDropDown->addItem (getFrequencyString (intRate), intRate);
         }
 
-        sampleRateDropDown->setSelectedId (roundToInt (currentDevice->getCurrentSampleRate()), dontSendNotification);
-        sampleRateDropDown->addListener (this);
+        const auto intRate = roundToInt (currentDevice->getCurrentSampleRate());
+        sampleRateDropDown->setText (getFrequencyString (intRate), dontSendNotification);
+
+        sampleRateDropDown->onChange = [this] { updateConfig (false, false, true, false); };
     }
 
     void updateBufferSizeComboBox (AudioIODevice* currentDevice)
     {
         if (bufferSizeDropDown == nullptr)
         {
-            addAndMakeVisible (bufferSizeDropDown = new ComboBox (String::empty));
+            bufferSizeDropDown = std::make_unique<ComboBox>();
+            addAndMakeVisible (bufferSizeDropDown.get());
 
-            bufferSizeLabel = new Label (String::empty, TRANS("Audio buffer size:"));
-            bufferSizeLabel->attachToComponent (bufferSizeDropDown, true);
+            bufferSizeLabel = std::make_unique<Label> (String{}, TRANS ("Audio buffer size:"));
+            bufferSizeLabel->attachToComponent (bufferSizeDropDown.get(), true);
         }
         else
         {
             bufferSizeDropDown->clear();
-            bufferSizeDropDown->removeListener (this);
+            bufferSizeDropDown->onChange = nullptr;
         }
 
-        const Array<int> bufferSizes (currentDevice->getAvailableBufferSizes());
+        auto currentRate = currentDevice->getCurrentSampleRate();
 
-        double currentRate = currentDevice->getCurrentSampleRate();
-        if (currentRate == 0)
+        if (exactlyEqual (currentRate, 0.0))
             currentRate = 48000.0;
 
-        for (int i = 0; i < bufferSizes.size(); ++i)
-        {
-            const int bs = bufferSizes[i];
+        for (auto bs : currentDevice->getAvailableBufferSizes())
             bufferSizeDropDown->addItem (String (bs) + " samples (" + String (bs * 1000.0 / currentRate, 1) + " ms)", bs);
-        }
 
         bufferSizeDropDown->setSelectedId (currentDevice->getCurrentBufferSizeSamples(), dontSendNotification);
-        bufferSizeDropDown->addListener (this);
+        bufferSizeDropDown->onChange = [this] { updateConfig (false, false, false, true); };
     }
 
 public:
     //==============================================================================
-    class ChannelSelectorListBox  : public ListBox,
-                                    private ListBoxModel
+    class ChannelSelectorListBox final : public ListBox,
+                                         private ListBoxModel
     {
     public:
         enum BoxType
@@ -722,10 +823,8 @@ public:
         };
 
         //==============================================================================
-        ChannelSelectorListBox (const AudioDeviceSetupDetails& setupDetails,
-                                const BoxType boxType, const String& noItemsText)
-            : ListBox (String::empty, nullptr),
-              setup (setupDetails), type (boxType), noItemsMessage (noItemsText)
+        ChannelSelectorListBox (const AudioDeviceSetupDetails& setupDetails, BoxType boxType, const String& noItemsText)
+           : ListBox ({}, nullptr), setup (setupDetails), type (boxType), noItemsMessage (noItemsText)
         {
             refresh();
             setModel (this);
@@ -736,7 +835,7 @@ public:
         {
             items.clear();
 
-            if (AudioIODevice* const currentDevice = setup.manager->getCurrentAudioDevice())
+            if (auto* currentDevice = setup.manager->getCurrentAudioDevice())
             {
                 if (type == audioInputType)
                     items = currentDevice->getInputChannelNames();
@@ -749,7 +848,7 @@ public:
 
                     for (int i = 0; i < items.size(); i += 2)
                     {
-                        const String& name = items[i];
+                        auto& name = items[i];
 
                         if (i + 1 >= items.size())
                             pairs.add (name.trim());
@@ -770,44 +869,38 @@ public:
             return items.size();
         }
 
-        void paintListBoxItem (int row, Graphics& g, int width, int height, bool rowIsSelected) override
+        void paintListBoxItem (int row, Graphics& g, int width, int height, bool) override
         {
             if (isPositiveAndBelow (row, items.size()))
             {
-                if (rowIsSelected)
-                    g.fillAll (findColour (TextEditor::highlightColourId)
-                                   .withMultipliedAlpha (0.3f));
+                g.fillAll (findColour (ListBox::backgroundColourId));
 
-                const String item (items [row]);
+                auto item = items[row];
                 bool enabled = false;
-
-                AudioDeviceManager::AudioDeviceSetup config;
-                setup.manager->getAudioDeviceSetup (config);
+                auto config = setup.manager->getAudioDeviceSetup();
 
                 if (setup.useStereoPairs)
                 {
                     if (type == audioInputType)
-                        enabled = config.inputChannels [row * 2] || config.inputChannels [row * 2 + 1];
+                        enabled = config.inputChannels[row * 2] || config.inputChannels[row * 2 + 1];
                     else if (type == audioOutputType)
-                        enabled = config.outputChannels [row * 2] || config.outputChannels [row * 2 + 1];
+                        enabled = config.outputChannels[row * 2] || config.outputChannels[row * 2 + 1];
                 }
                 else
                 {
                     if (type == audioInputType)
-                        enabled = config.inputChannels [row];
+                        enabled = config.inputChannels[row];
                     else if (type == audioOutputType)
-                        enabled = config.outputChannels [row];
+                        enabled = config.outputChannels[row];
                 }
 
-                const int x = getTickX();
-                const float tickW = height * 0.75f;
+                auto x = getTickX();
+                auto tickW = (float) height * 0.75f;
 
-                getLookAndFeel().drawTickBox (g, *this, x - tickW, (height - tickW) / 2, tickW, tickW,
+                getLookAndFeel().drawTickBox (g, *this, (float) x - tickW, ((float) height - tickW) * 0.5f, tickW, tickW,
                                               enabled, true, true, false);
 
-                g.setFont (height * 0.6f);
-                g.setColour (findColour (ListBox::textColourId, true).withMultipliedAlpha (enabled ? 1.0f : 0.6f));
-                g.drawText (item, x, 0, width - x - 2, height, Justification::centredLeft, true);
+                drawTextLayout (g, *this, item, { x + 5, 0, width - x - 5, height }, enabled);
             }
         }
 
@@ -833,10 +926,10 @@ public:
         {
             ListBox::paint (g);
 
-            if (items.size() == 0)
+            if (items.isEmpty())
             {
                 g.setColour (Colours::grey);
-                g.setFont (13.0f);
+                g.setFont (0.5f * (float) getRowHeight());
                 g.drawText (noItemsMessage,
                             0, 0, getWidth(), getHeight() / 2,
                             Justification::centred, true);
@@ -873,23 +966,22 @@ public:
             return name1.trim() + " + " + name2.substring (commonBit.length()).trim();
         }
 
-        void flipEnablement (const int row)
+        void flipEnablement (int row)
         {
             jassert (type == audioInputType || type == audioOutputType);
 
             if (isPositiveAndBelow (row, items.size()))
             {
-                AudioDeviceManager::AudioDeviceSetup config;
-                setup.manager->getAudioDeviceSetup (config);
+                auto config = setup.manager->getAudioDeviceSetup();
 
                 if (setup.useStereoPairs)
                 {
                     BigInteger bits;
-                    BigInteger& original = (type == audioInputType ? config.inputChannels
-                                                                   : config.outputChannels);
+                    auto& original = (type == audioInputType ? config.inputChannels
+                                                             : config.outputChannels);
 
                     for (int i = 0; i < 256; i += 2)
-                        bits.setBit (i / 2, original [i] || original [i + 1]);
+                        bits.setBit (i / 2, original[i] || original[i + 1]);
 
                     if (type == audioInputType)
                     {
@@ -903,7 +995,7 @@ public:
                     }
 
                     for (int i = 0; i < 256; ++i)
-                        original.setBit (i, bits [i / 2]);
+                        original.setBit (i, bits[i / 2]);
                 }
                 else
                 {
@@ -919,20 +1011,15 @@ public:
                     }
                 }
 
-                String error (setup.manager->setAudioDeviceSetup (config, true));
-
-                if (error.isNotEmpty())
-                {
-                    //xxx
-                }
+                setup.manager->setAudioDeviceSetup (config, true);
             }
         }
 
         static void flipBit (BigInteger& chans, int index, int minNumber, int maxNumber)
         {
-            const int numActive = chans.countNumberOfSetBits();
+            auto numActive = chans.countNumberOfSetBits();
 
-            if (chans [index])
+            if (chans[index])
             {
                 if (numActive > minNumber)
                     chans.setBit (index, false);
@@ -941,11 +1028,8 @@ public:
             {
                 if (numActive >= maxNumber)
                 {
-                    const int firstActiveChan = chans.findNextSetBit (0);
-
-                    chans.setBit (index > firstActiveChan
-                                     ? firstActiveChan : chans.getHighestBit(),
-                                  false);
+                    auto firstActiveChan = chans.findNextSetBit (0);
+                    chans.clearBit (index > firstActiveChan ? firstActiveChan : chans.getHighestBit());
                 }
 
                 chans.setBit (index, true);
@@ -954,14 +1038,15 @@ public:
 
         int getTickX() const
         {
-            return getRowHeight() + 5;
+            return getRowHeight();
         }
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChannelSelectorListBox)
     };
 
 private:
-    ScopedPointer<ChannelSelectorListBox> inputChanList, outputChanList;
+    std::unique_ptr<ChannelSelectorListBox> inputChanList, outputChanList;
+    ScopedMessageBox messageBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioDeviceSettingsPanel)
 };
@@ -969,22 +1054,22 @@ private:
 
 //==============================================================================
 AudioDeviceSelectorComponent::AudioDeviceSelectorComponent (AudioDeviceManager& dm,
-                                                            const int minInputChannels_,
-                                                            const int maxInputChannels_,
-                                                            const int minOutputChannels_,
-                                                            const int maxOutputChannels_,
-                                                            const bool showMidiInputOptions,
-                                                            const bool showMidiOutputSelector,
-                                                            const bool showChannelsAsStereoPairs_,
-                                                            const bool hideAdvancedOptionsWithButton_)
+                                                            int minInputChannelsToUse,
+                                                            int maxInputChannelsToUse,
+                                                            int minOutputChannelsToUse,
+                                                            int maxOutputChannelsToUse,
+                                                            bool showMidiInputOptions,
+                                                            bool showMidiOutputSelector,
+                                                            bool showChannelsAsStereoPairsToUse,
+                                                            bool hideAdvancedOptionsWithButtonToUse)
     : deviceManager (dm),
       itemHeight (24),
-      minOutputChannels (minOutputChannels_),
-      maxOutputChannels (maxOutputChannels_),
-      minInputChannels (minInputChannels_),
-      maxInputChannels (maxInputChannels_),
-      showChannelsAsStereoPairs (showChannelsAsStereoPairs_),
-      hideAdvancedOptionsWithButton (hideAdvancedOptionsWithButton_)
+      minOutputChannels (minOutputChannelsToUse),
+      maxOutputChannels (maxOutputChannelsToUse),
+      minInputChannels (minInputChannelsToUse),
+      maxInputChannels (maxInputChannelsToUse),
+      showChannelsAsStereoPairs (showChannelsAsStereoPairsToUse),
+      hideAdvancedOptionsWithButton (hideAdvancedOptionsWithButtonToUse)
 {
     jassert (minOutputChannels >= 0 && minOutputChannels <= maxOutputChannels);
     jassert (minInputChannels >= 0 && minInputChannels <= maxInputChannels);
@@ -993,60 +1078,59 @@ AudioDeviceSelectorComponent::AudioDeviceSelectorComponent (AudioDeviceManager& 
 
     if (types.size() > 1)
     {
-        deviceTypeDropDown = new ComboBox (String::empty);
+        deviceTypeDropDown = std::make_unique<ComboBox>();
 
         for (int i = 0; i < types.size(); ++i)
-            deviceTypeDropDown->addItem (types.getUnchecked(i)->getTypeName(), i + 1);
+            deviceTypeDropDown->addItem (types.getUnchecked (i)->getTypeName(), i + 1);
 
-        addAndMakeVisible (deviceTypeDropDown);
-        deviceTypeDropDown->addListener (this);
+        addAndMakeVisible (deviceTypeDropDown.get());
+        deviceTypeDropDown->onChange = [this] { updateDeviceType(); };
 
-        deviceTypeDropDownLabel = new Label (String::empty, TRANS("Audio device type:"));
+        deviceTypeDropDownLabel = std::make_unique<Label> (String{}, TRANS ("Audio device type:"));
         deviceTypeDropDownLabel->setJustificationType (Justification::centredRight);
-        deviceTypeDropDownLabel->attachToComponent (deviceTypeDropDown, true);
+        deviceTypeDropDownLabel->attachToComponent (deviceTypeDropDown.get(), true);
     }
 
     if (showMidiInputOptions)
     {
-        addAndMakeVisible (midiInputsList
-                            = new MidiInputSelectorComponentListBox (deviceManager,
-                                                                     "(" + TRANS("No MIDI inputs available") + ")"));
+        midiInputsList = std::make_unique <MidiInputSelectorComponentListBox> (deviceManager,
+                                                                               "(" + TRANS ("No MIDI inputs available") + ")");
+        addAndMakeVisible (midiInputsList.get());
 
-        midiInputsLabel = new Label (String::empty, TRANS ("Active MIDI inputs:"));
+        midiInputsLabel = std::make_unique<Label> (String{}, TRANS ("Active MIDI inputs:"));
         midiInputsLabel->setJustificationType (Justification::topRight);
-        midiInputsLabel->attachToComponent (midiInputsList, true);
+        midiInputsLabel->attachToComponent (midiInputsList.get(), true);
 
         if (BluetoothMidiDevicePairingDialogue::isAvailable())
         {
-            addAndMakeVisible (bluetoothButton = new TextButton (TRANS("Bluetooth MIDI"),
-                                                                 TRANS("Scan for bluetooth MIDI devices")));
-            bluetoothButton->addListener (this);
+            bluetoothButton = std::make_unique<TextButton> (TRANS ("Bluetooth MIDI"), TRANS ("Scan for bluetooth MIDI devices"));
+            addAndMakeVisible (bluetoothButton.get());
+            bluetoothButton->onClick = [this] { handleBluetoothButton(); };
         }
     }
     else
     {
-        midiInputsList = nullptr;
-        midiInputsLabel = nullptr;
-        bluetoothButton = nullptr;
+        midiInputsList.reset();
+        midiInputsLabel.reset();
+        bluetoothButton.reset();
     }
 
     if (showMidiOutputSelector)
     {
-        addAndMakeVisible (midiOutputSelector = new ComboBox (String::empty));
-        midiOutputSelector->addListener (this);
+        midiOutputSelector = std::make_unique<MidiOutputSelector> (deviceManager);
+        addAndMakeVisible (midiOutputSelector.get());
 
-        midiOutputLabel = new Label ("lm", TRANS("MIDI Output:"));
-        midiOutputLabel->attachToComponent (midiOutputSelector, true);
+        midiOutputLabel = std::make_unique<Label> ("lm", TRANS ("MIDI Output:"));
+        midiOutputLabel->attachToComponent (midiOutputSelector.get(), true);
     }
     else
     {
-        midiOutputSelector = nullptr;
-        midiOutputLabel = nullptr;
+        midiOutputSelector.reset();
+        midiOutputLabel.reset();
     }
 
     deviceManager.addChangeListener (this);
     updateAllControls();
-    startTimer (1000);
 }
 
 AudioDeviceSelectorComponent::~AudioDeviceSelectorComponent()
@@ -1063,7 +1147,7 @@ void AudioDeviceSelectorComponent::setItemHeight (int newItemHeight)
 void AudioDeviceSelectorComponent::resized()
 {
     Rectangle<int> r (proportionOfWidth (0.35f), 15, proportionOfWidth (0.6f), 3000);
-    const int space = itemHeight / 4;
+    auto space = itemHeight / 4;
 
     if (deviceTypeDropDown != nullptr)
     {
@@ -1081,6 +1165,7 @@ void AudioDeviceSelectorComponent::resized()
 
     if (midiInputsList != nullptr)
     {
+        midiInputsList->setRowHeight (jmin (22, itemHeight));
         midiInputsList->setBounds (r.removeFromTop (midiInputsList->getBestHeight (jmin (itemHeight * 8,
                                                                                          getHeight() - r.getY() - space - itemHeight))));
         r.removeFromTop (space);
@@ -1094,37 +1179,24 @@ void AudioDeviceSelectorComponent::resized()
 
     if (midiOutputSelector != nullptr)
         midiOutputSelector->setBounds (r.removeFromTop (itemHeight));
+
+    r.removeFromTop (itemHeight);
+    setSize (getWidth(), r.getY());
 }
 
-void AudioDeviceSelectorComponent::timerCallback()
+void AudioDeviceSelectorComponent::childBoundsChanged (Component* child)
 {
-    // TODO
-    // unfortunately, the AudioDeviceManager only gives us changeListenerCallbacks
-    // if an audio device has changed, but not if a MIDI device has changed.
-    // This needs to be implemented properly. Until then, we use a workaround
-    // where we update the whole component once per second on a timer callback.
-    updateAllControls();
+    if (child == audioDeviceSettingsComp.get())
+        resized();
 }
 
-void AudioDeviceSelectorComponent::comboBoxChanged (ComboBox* comboBoxThatHasChanged)
+void AudioDeviceSelectorComponent::updateDeviceType()
 {
-    if (comboBoxThatHasChanged == deviceTypeDropDown)
+    if (auto* type = deviceManager.getAvailableDeviceTypes() [deviceTypeDropDown->getSelectedId() - 1])
     {
-        if (AudioIODeviceType* const type = deviceManager.getAvailableDeviceTypes() [deviceTypeDropDown->getSelectedId() - 1])
-        {
-            audioDeviceSettingsComp = nullptr;
-            deviceManager.setCurrentAudioDeviceType (type->getTypeName(), true);
-            updateAllControls(); // needed in case the type hasn't actually changed
-        }
-    }
-    else if (comboBoxThatHasChanged == midiOutputSelector)
-    {
-        String midiDeviceName (midiOutputSelector->getText());
-
-        if (midiDeviceName == getNoDeviceString())
-            midiDeviceName = String();
-
-        deviceManager.setDefaultMidiOutput (midiDeviceName);
+        audioDeviceSettingsComp.reset();
+        deviceManager.setCurrentAudioDeviceType (type->getTypeName(), true);
+        updateAllControls(); // needed in case the type hasn't actually changed
     }
 }
 
@@ -1142,11 +1214,10 @@ void AudioDeviceSelectorComponent::updateAllControls()
          || audioDeviceSettingsCompType != deviceManager.getCurrentAudioDeviceType())
     {
         audioDeviceSettingsCompType = deviceManager.getCurrentAudioDeviceType();
-        audioDeviceSettingsComp = nullptr;
+        audioDeviceSettingsComp.reset();
 
-        if (AudioIODeviceType* const type
-                = deviceManager.getAvailableDeviceTypes() [deviceTypeDropDown == nullptr
-                                                            ? 0 : deviceTypeDropDown->getSelectedId() - 1])
+        if (auto* type = deviceManager.getAvailableDeviceTypes() [deviceTypeDropDown == nullptr
+                                                                   ? 0 : deviceTypeDropDown->getSelectedId() - 1])
         {
             AudioDeviceSetupDetails details;
             details.manager = &deviceManager;
@@ -1156,10 +1227,8 @@ void AudioDeviceSelectorComponent::updateAllControls()
             details.maxNumOutputChannels = maxOutputChannels;
             details.useStereoPairs = showChannelsAsStereoPairs;
 
-            AudioDeviceSettingsPanel* sp = new AudioDeviceSettingsPanel (*type, details, hideAdvancedOptionsWithButton);
-            audioDeviceSettingsComp = sp;
-            addAndMakeVisible (sp);
-            sp->updateAllControls();
+            audioDeviceSettingsComp = std::make_unique<AudioDeviceSettingsPanel> (*type, details, hideAdvancedOptionsWithButton, *this);
+            addAndMakeVisible (audioDeviceSettingsComp.get());
         }
     }
 
@@ -1170,36 +1239,28 @@ void AudioDeviceSelectorComponent::updateAllControls()
         midiInputsList->repaint();
     }
 
-    if (midiOutputSelector != nullptr)
-    {
-        midiOutputSelector->clear();
-
-        const StringArray midiOuts (MidiOutput::getDevices());
-
-        midiOutputSelector->addItem (getNoDeviceString(), -1);
-        midiOutputSelector->addSeparator();
-
-        for (int i = 0; i < midiOuts.size(); ++i)
-            midiOutputSelector->addItem (midiOuts[i], i + 1);
-
-        int current = -1;
-
-        if (deviceManager.getDefaultMidiOutput() != nullptr)
-            current = 1 + midiOuts.indexOf (deviceManager.getDefaultMidiOutputName());
-
-        midiOutputSelector->setSelectedId (current, dontSendNotification);
-    }
-
     resized();
 }
 
-void AudioDeviceSelectorComponent::buttonClicked (Button* btn)
+void AudioDeviceSelectorComponent::handleBluetoothButton()
 {
-    if (bluetoothButton == btn)
+    if (RuntimePermissions::isGranted (RuntimePermissions::bluetoothMidi))
+    {
         BluetoothMidiDevicePairingDialogue::open();
+    }
+    else
+    {
+        RuntimePermissions::request (RuntimePermissions::bluetoothMidi, [] (auto)
+        {
+            if (RuntimePermissions::isGranted (RuntimePermissions::bluetoothMidi))
+                BluetoothMidiDevicePairingDialogue::open();
+        });
+    }
 }
 
 ListBox* AudioDeviceSelectorComponent::getMidiInputSelectorListBox() const noexcept
 {
-    return midiInputsList;
+    return midiInputsList.get();
 }
+
+} // namespace juce
